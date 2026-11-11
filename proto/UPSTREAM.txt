@@ -1,0 +1,1 @@
+SpaceExplorationTechnologies/enterprise-api device-api/device.proto @ 0cc45a7d6acbd192c6a8f20273e89a99275b0f58 (2025-08-04)

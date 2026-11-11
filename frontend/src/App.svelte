@@ -1,0 +1,62 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { invoke, isTauri } from "@tauri-apps/api/core";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { telemetry as t } from "./lib/stores/telemetry.svelte";
+  import Dashboard from "./routes/Dashboard.svelte";
+  import Satellites from "./routes/Satellites.svelte";
+  import Network from "./routes/Network.svelte";
+  import History from "./routes/History.svelte";
+  import Settings from "./routes/Settings.svelte";
+
+  const pages = { Overview: Dashboard, Satellites, Network, History, Settings } as const;
+  type Page = keyof typeof pages;
+  let page = $state<Page>((localStorage.getItem("page") as Page) || "Overview");
+  $effect(() => { localStorage.setItem("page", page); });
+  const Current = $derived(pages[page]);
+
+  onMount(() => {
+    t.start();
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") hide(); };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
+
+  const hide = () => (isTauri() ? invoke("panel_hide") : undefined);
+  const exitApp = () => { if (confirm("Exit Starlink Monitor? Monitoring stops until it is started again.")) invoke("app_exit"); };
+  // drag the left edge to resize horizontally (the right edge stays docked to the screen edge)
+  const grip = (e: MouseEvent) => { if (e.button === 0 && isTauri()) getCurrentWindow().startResizeDragging("West"); };
+</script>
+
+<div class="shell">
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <div class="grip" onmousedown={grip} role="separator" aria-orientation="vertical" tabindex="-1"></div>
+  <header>
+    <span class="dot" style:background={t.connected ? "var(--teal)" : "var(--red)"}
+          title={t.connected ? "live telemetry connected" : "backend not connected"}></span>
+    <b>Starlink Monitor</b>
+    <span class="spacer"></span>
+    <button class="icon" title="Hide panel (Esc) - monitoring continues" onclick={hide}>⟩</button>
+    {#if isTauri()}<button class="icon" title="Exit (stops monitoring)" onclick={exitApp}>⏻</button>{/if}
+  </header>
+  <nav>
+    {#each Object.keys(pages) as p}
+      <button class:active={page === p} onclick={() => (page = p as Page)}>{p}</button>
+    {/each}
+  </nav>
+  <main><Current /></main>
+</div>
+
+<style>
+  .shell { position: relative; height: 100%; display: flex; flex-direction: column; border-left: 1px solid var(--line); }
+  .grip { position: absolute; left: 0; top: 0; bottom: 0; width: 6px; cursor: ew-resize; z-index: 10; }
+  .grip:hover { background: var(--teal); }
+  header { display: flex; align-items: center; gap: 8px; padding: 12px 14px 6px 16px; font-size: 15px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; }
+  .icon { background: transparent; color: var(--muted); font-size: 15px; padding: 2px 8px; }
+  .icon:hover { color: var(--fg); background: var(--card); }
+  nav { display: flex; gap: 2px; padding: 0 14px 8px 16px; }
+  nav button { flex: 1; font-size: 12px; font-weight: 600; padding: 5px 0; }
+  nav button.active { background: var(--teal); color: var(--bg); }
+  main { flex: 1; overflow-y: auto; padding: 0 14px 16px 16px; }
+</style>

@@ -1,0 +1,144 @@
+"""Backend tests. Run:  cd backend && .venv/bin/python -m pytest -q"""
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).parent
+
+
+# ---------------------------------------------------------------- config
+def test_settings_validation_rejects_bad_location():
+    from pydantic import ValidationError
+    from app.config import Settings, load_settings
+    base = load_settings().model_dump()
+    for loc in ({"source": "manual", "latitude": 91, "longitude": 0},
+                {"source": "manual", "latitude": 0, "longitude": 181},
+                {"source": "manual", "latitude": None, "longitude": 10}):
+        with pytest.raises(ValidationError):
+            Settings.model_validate({**base, "location": loc})
+    bad = {**base, "dish": {**base["dish"], "poll_interval_seconds": 0}}
+    with pytest.raises(ValidationError):
+        Settings.model_validate(bad)
+
+
+def test_default_config_has_no_coordinates():
+    from app.config import DEFAULT_TOML
+    import tomllib
+    loc = tomllib.loads(DEFAULT_TOML.read_text())["location"]
+    assert "latitude" not in loc and "longitude" not in loc   # never assume a location
+
+
+def test_user_settings_roundtrip(tmp_path, monkeypatch):
+    monkeypatch.setenv("STARLINK_MONITOR_CONFIG", str(tmp_path / "c.toml"))
+    from app.config import Settings, load_settings, save_user_settings
+    s = load_settings().model_dump()
+    s["location"] = {"source": "manual", "latitude": 41.5, "longitude": 13.4, "altitude_m": 300.0}
+    save_user_settings(Settings.model_validate(s))
+    again = load_settings()
+    assert again.location.latitude == 41.5 and again.location.source == "manual"
+
+
+# ---------------------------------------------------------------- dish normalization
+def test_diagnostics_normalization_from_real_response():
+    from app.collectors.starlink import DiagnosticsAdapter
+    d = json.loads((HERE / "fixture_diagnostics.json").read_text())
+    m = {x.metric: x for x in DiagnosticsAdapter.normalize(d, time.time())}
+    assert m["software_version"].quality == "observed"
+    assert m["alignment.boresight_azimuth"].unit == "deg"
+    assert m["location.latitude"].quality == "unavailable"      # location disabled in the fixture
+    d2 = dict(d, location={"enabled": True, "latitude": 1.5, "longitude": 2.5, "altitude_meters": 3.0})
+    m2 = {x.metric: x for x in DiagnosticsAdapter.normalize(d2, time.time())}
+    assert m2["location.latitude"].value == 1.5 and m2["location.latitude"].quality == "observed"
+
+
+# ---------------------------------------------------------------- orbital data
+def _omm(i, epoch):
+    return {"OBJECT_NAME": f"STARLINK-{i}", "NORAD_CAT_ID": 70000 + i, "EPOCH": epoch,
+            "MEAN_MOTION": 15.05, "ECCENTRICITY": 0.0001, "INCLINATION": 53.05, "RA_OF_ASC_NODE": i % 360,
+            "ARG_OF_PERICENTER": 90.0, "MEAN_ANOMALY": (i * 7) % 360, "BSTAR": 0.0001,
+            "MEAN_MOTION_DOT": 0.0, "MEAN_MOTION_DDOT": 0.0, "EPHEMERIS_TYPE": 0,
+            "CLASSIFICATION_TYPE": "U", "ELEMENT_SET_NO": 999, "REV_AT_EPOCH": 100, "OBJECT_ID": "2026-001A"}
+
+
+def test_omm_validation():
+    from app.satellites import celestrak
+    import datetime as dt
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")
+    good = [_omm(i, now) for i in range(200)]
+    assert len(celestrak.validate(good)) == 200
+    with pytest.raises(celestrak.ValidationError):
+        celestrak.validate(good[:50])                          # too few -> keep old cache
+    with pytest.raises(celestrak.ValidationError):
+        celestrak.validate({"error": "rate limited"})
+    stale = [_omm(i, "2020-01-01T00:00:00") for i in range(200)]
+    with pytest.raises(celestrak.ValidationError):
+        celestrak.validate(stale)
+
+
+def test_vectorized_positions_match_skyfield():
+    import datetime as dt
+    import numpy as np
+    from skyfield.api import wgs84
+    from app.satellites import visibility
+    from app.satellites.propagation import Constellation, timescale
+    now = dt.datetime.now(dt.timezone.utc)
+    con = Constellation([_omm(i, now.strftime("%Y-%m-%dT%H:%M:%S.%f")) for i in range(300)])
+    obs = {"latitude": 10.0, "longitude": 20.0, "altitude_m": 0.0}   # synthetic test observer
+    s = visibility.snapshot(con, now, obs, 0)
+    t = timescale().from_datetime(now)
+    topo = wgs84.latlon(10.0, 20.0)
+    for i in range(0, 300, 37):
+        alt, az, d = (con.sats[i] - topo).at(t).altaz()
+        assert abs(alt.degrees - s["el"][i]) < 1e-6
+        assert abs(d.km - s["range"][i]) < 1e-4
+        assert abs(wgs84.height_of(con.sats[i].at(t)).km - s["alt"][i]) < 1e-3
+    assert np.all(np.diff(s["el"][s["visible_idx"]]) <= 0)        # sorted by elevation
+
+
+def test_snapshot_without_observer_has_no_az_el():
+    import datetime as dt
+    from app.satellites import visibility
+    from app.satellites.propagation import Constellation
+    now = dt.datetime.now(dt.timezone.utc)
+    con = Constellation([_omm(i, now.strftime("%Y-%m-%dT%H:%M:%S.%f")) for i in range(10)])
+    s = visibility.snapshot(con, now, None, 10)
+    assert s["az"] is None and len(s["visible_idx"]) == 0
+
+
+# ---------------------------------------------------------------- hub
+@pytest.mark.asyncio
+async def test_hub_slow_client_drops_oldest():
+    from app.hub import Hub
+    h = Hub(client_queue_size=3)
+    q = h.subscribe()
+    for i in range(10):
+        h.publish("x", i)
+    got = [q.get_nowait()["data"] for _ in range(q.qsize())]
+    assert got == [7, 8, 9] and h.latest["x"]["data"] == 9
+
+
+# ---------------------------------------------------------------- API
+def test_api_auth_and_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("STARLINK_MONITOR_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("STARLINK_MONITOR_CONFIG", str(tmp_path / "config.toml"))
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+    with TestClient(create_app("secret-token")) as c:
+        assert c.get("/health").status_code == 401
+        assert c.get("/health", headers={"Authorization": "Bearer wrong"}).status_code == 401
+        H = {"Authorization": "Bearer secret-token"}
+        h = c.get("/health", headers=H).json()
+        assert h["status"] == "ok" and h["location"]["configured"] is False
+        r = c.put("/api/settings", headers=H, json={"location": {"source": "manual", "latitude": 95, "longitude": 0}})
+        assert r.status_code == 422
+        r = c.put("/api/settings", headers=H, json={"location": {"source": "manual", "latitude": 10.0,
+                                                                 "longitude": 20.0, "altitude_m": 5.0}})
+        assert r.status_code == 200 and r.json()["location"]["configured"] is True
+        assert (tmp_path / "config.toml").exists()
+        with pytest.raises(Exception):
+            with c.websocket_connect("/ws/telemetry?token=wrong") as ws:
+                ws.receive_json()
+        with c.websocket_connect("/ws/telemetry?token=secret-token") as ws:
+            assert "topic" in ws.receive_json()

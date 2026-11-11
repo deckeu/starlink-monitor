@@ -1,0 +1,48 @@
+:root {
+  --bg: #15181c;
+  --card: #1e2328;
+  --card2: #252b31;
+  --fg: #f2f4f5;
+  --muted: #8b949e;
+  --line: #2c3238;
+  --teal: #39c5bb;
+  --pink: #ff69b4;
+  --amber: #f0b429;
+  --red: #ff5c5c;
+  --blue: #6cb6ff;
+  font-family: "Noto Sans", "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  color: var(--fg);
+  background: var(--bg);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body, #app { margin: 0; height: 100%; overflow: hidden; background: var(--bg); }
+button {
+  font: inherit; color: var(--fg); background: var(--card); border: 0; border-radius: 4px;
+  padding: 5px 10px; cursor: pointer;
+}
+button:hover { background: var(--card2); }
+button.primary { background: var(--teal); color: var(--bg); font-weight: 700; }
+button:disabled { opacity: .5; cursor: default; }
+input, select {
+  font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line);
+  border-radius: 4px; padding: 5px 8px; width: 100%;
+}
+input:focus, select:focus { outline: 1px solid var(--teal); }
+h2 { font-size: 11px; letter-spacing: .08em; color: var(--muted); margin: 14px 0 6px; text-transform: uppercase; }
+.card { background: var(--card); border-radius: 6px; padding: 10px 12px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.muted { color: var(--muted); }
+.small { font-size: 11px; }
+.row { display: flex; align-items: center; gap: 8px; }
+.spacer { flex: 1; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th { text-align: left; color: var(--muted); font-weight: 600; font-size: 11px; padding: 4px 6px; position: sticky; top: 0; background: var(--card); }
+td { padding: 3px 6px; border-top: 1px solid var(--line); }
+tr.sel td { background: #39c5bb22; }
+tbody tr { cursor: pointer; }
+tbody tr:hover td { background: var(--card2); }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }

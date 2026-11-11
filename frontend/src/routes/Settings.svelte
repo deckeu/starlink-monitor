@@ -1,0 +1,137 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { api } from "../lib/api/client";
+  import { ago } from "../lib/format";
+
+  let s = $state<any>(null);
+  let loc = $state<any>(null);
+  let dishLoc = $state<any>(null);
+  let file = $state("");
+  let health = $state<any>(null);
+  let errors = $state<Record<string, string>>({});
+  let saved = $state("");
+  let busy = $state(false);
+
+  async function load() {
+    const r = await api("/api/settings");
+    s = structuredClone(r.settings); loc = r.location; dishLoc = r.dish_location; file = r.config_file;
+    health = await api("/health");
+  }
+  onMount(() => { load(); });
+
+  const num = (v: any) => (v === "" || v === null || v === undefined ? null : Number(v));
+  function validate(): boolean {
+    const e: Record<string, string> = {};
+    if (s.location.source === "manual") {
+      const la = num(s.location.latitude), lo = num(s.location.longitude), al = num(s.location.altitude_m);
+      if (la === null || isNaN(la) || la < -90 || la > 90) e.latitude = "latitude must be between -90 and 90";
+      if (lo === null || isNaN(lo) || lo < -180 || lo > 180) e.longitude = "longitude must be between -180 and 180";
+      if (al !== null && (isNaN(al) || al < -500 || al > 9000)) e.altitude = "altitude must be between -500 and 9000 m";
+    }
+    for (const [k, v, lo, hi] of [["dish", s.dish.poll_interval_seconds, 1, 3600], ["network", s.network.poll_interval_seconds, 1, 3600],
+                                  ["weather", s.weather.refresh_interval_minutes, 5, 1440], ["retention", s.database.retention_days, 1, 3650],
+                                  ["elevation", s.satellite.minimum_elevation_degrees, 0, 89]] as [string, any, number, number][])
+      if (isNaN(Number(v)) || Number(v) < lo || Number(v) > hi) e[k] = `must be between ${lo} and ${hi}`;
+    errors = e;
+    return !Object.keys(e).length;
+  }
+
+  async function save() {
+    saved = "";
+    if (!validate()) return;
+    busy = true;
+    const body = structuredClone(s);
+    for (const k of ["latitude", "longitude", "altitude_m"]) body.location[k] = num(body.location[k]);
+    try {
+      const r = await api("/api/settings", { method: "PUT", body: JSON.stringify({ settings: body }) });
+      s = structuredClone(r.settings); loc = r.location; saved = "Saved and applied.";
+    } catch (e: any) {
+      const d = Array.isArray(e.detail) ? e.detail.map((x: any) => `${(x.loc || []).join(".")}: ${x.msg}`).join("; ") : e.message;
+      errors = { server: d };
+    } finally { busy = false; }
+  }
+  const st: Record<string, string> = { ok: "var(--teal)", failing: "var(--red)", disabled: "var(--muted)", starting: "var(--amber)" };
+</script>
+
+{#if s}
+<section>
+  <h2>Observer location</h2>
+  <div class="card">
+    <div class="row">
+      <label class="radio"><input type="radio" bind:group={s.location.source} value="dish" /> Dish GPS</label>
+      <label class="radio"><input type="radio" bind:group={s.location.source} value="manual" /> Manual coordinates</label>
+    </div>
+    {#if s.location.source === "dish"}
+      <p class="small {dishLoc ? '' : 'warnText'}">
+        {#if dishLoc}Dish reports {dishLoc.latitude.toFixed(5)}, {dishLoc.longitude.toFixed(5)}, {dishLoc.altitude_m.toFixed(0)} m (observed).
+        {:else}The dish is not sharing its location. In the Starlink app: Settings → Advanced → Debug data →
+          "Allow access on local network" for location. Until then, location-dependent data stays unavailable.{/if}
+      </p>
+    {:else}
+      <div class="grid3" style:margin-top="8px">
+        <label>Latitude °<input bind:value={s.location.latitude} placeholder="-90 … 90" /></label>
+        <label>Longitude °<input bind:value={s.location.longitude} placeholder="-180 … 180" /></label>
+        <label>Altitude m<input bind:value={s.location.altitude_m} placeholder="optional" /></label>
+      </div>
+      {#each ["latitude", "longitude", "altitude"] as k}{#if errors[k]}<div class="err">{errors[k]}</div>{/if}{/each}
+    {/if}
+    <div class="small muted">Status: {loc?.configured ? `configured (${loc.source})` : loc?.reason}</div>
+  </div>
+
+  <h2>Dish endpoint</h2>
+  <div class="card grid3">
+    <label>Host<input bind:value={s.dish.host} /></label>
+    <label>Port<input type="number" bind:value={s.dish.port} /></label>
+    <label>Poll every (s)<input type="number" bind:value={s.dish.poll_interval_seconds} /></label>
+    <label>Store every (s)<input type="number" bind:value={s.dish.persist_interval_seconds} /></label>
+    <label class="check"><input type="checkbox" bind:checked={s.dish.extended_status} /> get_status adapter</label>
+  </div>
+  {#if errors.dish}<div class="err">dish poll interval {errors.dish}</div>{/if}
+
+  <h2>Satellites, network, weather, storage</h2>
+  <div class="card grid3">
+    <label>Min. elevation °<input type="number" bind:value={s.satellite.minimum_elevation_degrees} /></label>
+    <label>Positions every (s)<input type="number" bind:value={s.satellite.position_update_interval_seconds} /></label>
+    <label>OMM refresh (h)<input type="number" bind:value={s.satellite.refresh_interval_hours} /></label>
+    <label>Network every (s)<input type="number" bind:value={s.network.poll_interval_seconds} /></label>
+    <label>Internet host<input bind:value={s.network.external_host} /></label>
+    <label>DNS server<input bind:value={s.network.dns_server} /></label>
+    <label>Weather every (min)<input type="number" bind:value={s.weather.refresh_interval_minutes} /></label>
+    <label>Keep data (days)<input type="number" bind:value={s.database.retention_days} /></label>
+    <label class="check"><input type="checkbox" bind:checked={s.network.enabled} /> network probes</label>
+    <label class="check"><input type="checkbox" bind:checked={s.weather.enabled} /> weather</label>
+  </div>
+  {#each ["elevation", "network", "weather", "retention"] as k}{#if errors[k]}<div class="err">{k}: {errors[k]}</div>{/if}{/each}
+  {#if errors.server}<div class="err">{errors.server}</div>{/if}
+
+  <div class="row" style:margin-top="10px">
+    <button class="primary" onclick={save} disabled={busy}>Save</button>
+    <button onclick={load}>Revert</button>
+    <span class="small" style:color="var(--teal)">{saved}</span>
+  </div>
+  <p class="small muted">Config file: {file}</p>
+
+  <h2>Data sources</h2>
+  <div class="card">
+    <table><thead><tr><th>source</th><th>status</th><th>last success</th><th>last error</th></tr></thead><tbody>
+      {#each Object.entries(health?.sources ?? {}) as [name, h]}
+        {@const x = h as any}
+        <tr><td>{name}</td><td style:color={st[x.status]}>{x.status}</td><td>{ago(x.last_success)}</td>
+            <td class="small muted">{x.last_error ?? ""}</td></tr>
+        {#if x.status_adapter}<tr><td>&nbsp;↳ get_status</td><td style:color={st[x.status_adapter.status]}>{x.status_adapter.status}</td>
+            <td>{ago(x.status_adapter.last_success)}</td><td class="small muted">{x.status_adapter.last_error ?? ""}</td></tr>{/if}
+      {/each}
+    </tbody></table>
+    <p class="small muted">Orbital data: {health?.elements?.count} satellites from {health?.elements?.source}
+      · retrieved {ago(health?.elements?.retrieved)}<br />Database: {health?.database}</p>
+  </div>
+</section>
+{/if}
+
+<style>
+  label { font-size: 11px; color: var(--muted); display: flex; flex-direction: column; gap: 3px; }
+  label.radio, label.check { flex-direction: row; align-items: center; color: var(--fg); font-size: 12px; gap: 6px; }
+  label.radio input, label.check input { width: auto; }
+  .err { color: var(--red); font-size: 11px; margin-top: 4px; }
+  .warnText { color: var(--amber); }
+</style>

@@ -1,0 +1,38 @@
+{
+ "id": "ut00000000-00000000-00000000",
+ "hardware_version": "rev4_gopher_prod1",
+ "software_version": "2026.10.09.mr88722.2.57662",
+ "utc_offset_s": 3600,
+ "alerts": {
+  "dish_is_heating": false,
+  "dish_thermal_throttle": false,
+  "dish_thermal_shutdown": false,
+  "power_supply_thermal_throttle": false,
+  "motors_stuck": false,
+  "mast_not_near_vertical": false,
+  "slow_ethernet_speeds": false,
+  "software_install_pending": false,
+  "moving_too_fast_for_policy": false,
+  "obstructed": false
+ },
+ "disablement_code": "OKAY",
+ "hardware_self_test": "PASSED",
+ "location": {
+  "enabled": false,
+  "latitude": 0.0,
+  "longitude": 0.0,
+  "altitude_meters": 0.0,
+  "uncertainty_meters_valid": false,
+  "uncertainty_meters": 0.0,
+  "gps_time_s": 0.0
+ },
+ "alignment_stats": {
+  "boresight_azimuth_deg": 26.871153,
+  "boresight_elevation_deg": 73.5718,
+  "desired_boresight_azimuth_deg": 25.009418,
+  "desired_boresight_elevation_deg": 67.05448
+ },
+ "hardware_self_test_codes": [],
+ "stowed": false,
+ "overage_rate_limited": false
+}

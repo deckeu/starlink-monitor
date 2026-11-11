@@ -1,0 +1,75 @@
+// REST + WebSocket client for the local backend.
+// Inside Tauri the port/token come from the Rust shell's handshake (backend_info);
+// in a plain browser during development the backend runs with `--dev` (port 8765, token "dev").
+import { invoke, isTauri } from "@tauri-apps/api/core";
+
+export type Quality = "observed" | "calculated" | "predicted" | "unavailable";
+export interface Metric {
+  metric: string;
+  value: number | boolean | string | null;
+  unit: string | null;
+  source: string;
+  quality: Quality;
+  ts: number;
+  note?: string | null;
+}
+export interface Envelope<T = any> { topic: string; ts: number; data: T }
+
+let conn: Promise<{ base: string; token: string }> | null = null;
+
+export function connection() {
+  if (!conn) {
+    conn = (async () => {
+      if (isTauri()) {
+        const info = await invoke<{ port: number; token: string }>("backend_info");
+        return { base: `http://127.0.0.1:${info.port}`, token: info.token };
+      }
+      return { base: "http://127.0.0.1:8765", token: "dev" };
+    })();
+    conn.catch(() => (conn = null)); // retry the handshake next time
+  }
+  return conn;
+}
+
+export async function api<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+  const { base, token } = await connection();
+  const r = await fetch(base + path, {
+    ...init,
+    headers: { ...(init.headers || {}), Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+  });
+  const body = await r.json().catch(() => null);
+  if (!r.ok) {
+    const err: any = new Error(typeof body?.detail === "string" ? body.detail : `HTTP ${r.status}`);
+    err.status = r.status;
+    err.detail = body?.detail;
+    throw err;
+  }
+  return body as T;
+}
+
+/** Live telemetry stream with automatic reconnect (backend restarts, sleep/resume). */
+export function openTelemetry(onMessage: (m: Envelope) => void, onState: (open: boolean) => void) {
+  let ws: WebSocket | null = null;
+  let stopped = false;
+  let delay = 1000;
+  const start = async () => {
+    if (stopped) return;
+    try {
+      const { base, token } = await connection();
+      ws = new WebSocket(base.replace("http", "ws") + `/ws/telemetry?token=${encodeURIComponent(token)}`);
+      ws.onopen = () => { delay = 1000; onState(true); };
+      ws.onmessage = (e) => onMessage(JSON.parse(e.data));
+      ws.onclose = () => { onState(false); conn = null; retry(); };
+      ws.onerror = () => ws?.close();
+    } catch {
+      retry();
+    }
+  };
+  const retry = () => {
+    if (stopped) return;
+    setTimeout(start, delay);
+    delay = Math.min(delay * 2, 15000);
+  };
+  start();
+  return () => { stopped = true; ws?.close(); };
+}

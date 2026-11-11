@@ -1,0 +1,50 @@
+# Starlink Monitor - default configuration (shipped with the app, do not edit).
+# User overrides live in the per-user config file (Linux: ~/.config/starlink-monitor/config.toml,
+# Windows: %APPDATA%\starlink-monitor\config.toml) and are edited through the Settings screen.
+
+[application]
+name = "Starlink Monitor"
+environment = "development"
+
+[dish]
+host = "192.168.100.1"
+port = 9200
+poll_interval_seconds = 5
+persist_interval_seconds = 30     # how often polled dish metrics are written to SQLite
+timeout_seconds = 4
+extended_status = true            # also query the unofficial get_status RPC (separate adapter)
+
+[location]
+# "dish"   = use the dish's own GPS fix (requires local location access enabled in the Starlink app)
+# "manual" = use latitude/longitude/altitude_m below
+# No coordinates are assumed: until a real location is known, location-dependent data is "unavailable".
+source = "dish"
+# latitude = 0.0
+# longitude = 0.0
+# altitude_m = 0.0
+
+[satellite]
+provider = "celestrak"
+# CelesTrak supplemental (SpaceX-provided) Starlink OMM; falls back to the general GP catalogue.
+url = "https://celestrak.org/NORAD/elements/supplemental/sup-gp.php?FILE=starlink&FORMAT=JSON"
+fallback_url = "https://celestrak.org/NORAD/elements/gp.php?GROUP=starlink&FORMAT=json"
+refresh_interval_hours = 3
+minimum_elevation_degrees = 10
+position_update_interval_seconds = 5
+persist_interval_seconds = 60
+
+[network]
+enabled = true
+poll_interval_seconds = 5
+gateway = ""                      # empty = auto-detect the default gateway
+external_host = "1.1.1.1"
+dns_server = "1.1.1.1"
+dns_query = "starlink.com"
+loss_window = 60                  # number of recent probes used for packet-loss %
+
+[weather]
+enabled = true
+refresh_interval_minutes = 15
+
+[database]
+retention_days = 30
