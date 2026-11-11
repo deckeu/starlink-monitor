@@ -47,8 +47,10 @@ export async function api<T = any>(path: string, init: RequestInit = {}): Promis
   return body as T;
 }
 
-/** Live telemetry stream with automatic reconnect (backend restarts, sleep/resume). */
-export function openTelemetry(onMessage: (m: Envelope) => void, onState: (open: boolean) => void) {
+/** Live telemetry stream with automatic reconnect (backend restarts, sleep/resume).
+ *  `onOpen(send)` runs on every (re)connect so subscriptions can be re-sent. */
+export function openTelemetry(onMessage: (m: Envelope) => void, onState: (open: boolean) => void,
+                              onOpen?: (send: (msg: object) => void) => void) {
   let ws: WebSocket | null = null;
   let stopped = false;
   let delay = 1000;
@@ -57,7 +59,7 @@ export function openTelemetry(onMessage: (m: Envelope) => void, onState: (open: 
     try {
       const { base, token } = await connection();
       ws = new WebSocket(base.replace("http", "ws") + `/ws/telemetry?token=${encodeURIComponent(token)}`);
-      ws.onopen = () => { delay = 1000; onState(true); };
+      ws.onopen = () => { delay = 1000; onState(true); onOpen?.((m) => ws?.send(JSON.stringify(m))); };
       ws.onmessage = (e) => onMessage(JSON.parse(e.data));
       ws.onclose = () => { onState(false); conn = null; retry(); };
       ws.onerror = () => ws?.close();
@@ -71,5 +73,8 @@ export function openTelemetry(onMessage: (m: Envelope) => void, onState: (open: 
     delay = Math.min(delay * 2, 15000);
   };
   start();
-  return () => { stopped = true; ws?.close(); };
+  return {
+    stop: () => { stopped = true; ws?.close(); },
+    send: (m: object) => { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); },
+  };
 }

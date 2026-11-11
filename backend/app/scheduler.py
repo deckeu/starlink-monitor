@@ -232,6 +232,69 @@ class PositionsCollector(Collector):
         return [self._row(con, snap, int(i)) for i in idx]
 
 
+class SkyCollector(Collector):
+    """1 Hz observer-relative position + velocity feed for the Satellites screen.
+
+    Runs only while a client subscribed to the opt-in "sky" topic (i.e. while that screen is
+    open); costs two vectorized SGP4 passes (~8 ms) per second then, nothing otherwise.
+    """
+    name = "sky"
+
+    def __init__(self, ctx: Context, elements: ElementsCollector):
+        super().__init__(ctx)
+        self.elements = elements
+
+    def interval(self):
+        return 1.0
+
+    def timeout(self):
+        return 5.0
+
+    async def run(self):
+        hub = self.ctx.hub
+        while True:
+            if not hub.wanted("sky"):                       # idle until someone subscribes
+                self.health.update(status="idle")
+                hub.optional_changed.clear()
+                await hub.optional_changed.wait()
+                continue
+            await super_run_once(self)
+            # align to whole seconds so the frontend's extrapolation windows are regular
+            await asyncio.sleep(1.0 - (time.time() % 1.0))
+
+    async def collect(self):
+        con, obs = self.elements.constellation, self.ctx.observer()
+        if con is None or not obs:
+            self.ctx.hub.publish("sky", {"available": False, "reason":
+                                         "no orbital data yet" if con is None else "observer location not configured"})
+            return
+        min_el = self.ctx.settings.satellite.minimum_elevation_degrees
+        # exact whole-second grid: consecutive packets share sample instants (t, t+1, t+2 ...)
+        now = dt.datetime.fromtimestamp(float(int(time.time())), dt.timezone.utc)
+        st = await asyncio.to_thread(visibility.sky_state, con, now, obs, min_el)
+        sats = [[int(con.norad[i]), con.meta[i]["name"],
+                 [[round(float(x), 4) for x in st["p"][k][j]] for j in range(st["p"].shape[1])]]
+                for k, i in enumerate(st["idx"])]
+        self.ctx.hub.publish("sky", {"available": True, "quality": "calculated", "ts": st["ts"],
+                                     "step_s": st["step_s"], "min_elevation": min_el, "observer": obs,
+                                     "fields": ["norad_id", "name", "enu_km_samples"],
+                                     "sats": sats})
+
+
+async def super_run_once(c: Collector) -> None:
+    """One collect() with the base class's timeout/health bookkeeping (no sleeping)."""
+    c.health["last_attempt"] = time.time()
+    try:
+        await asyncio.wait_for(c.collect(), timeout=c.timeout())
+        c.health.update(status="ok", last_success=time.time(), last_error=None, consecutive_failures=0)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        c.health.update(status="failing", last_error=f"{type(e).__name__}: {e}"[:300],
+                        consecutive_failures=c.health["consecutive_failures"] + 1)
+        await asyncio.sleep(1.0)
+
+
 class RetentionCollector(Collector):
     name = "retention"
 
@@ -249,8 +312,8 @@ class Scheduler:
         self.ctx = ctx
         self.tasks: list[asyncio.Task] = []
         el = ElementsCollector(ctx)
-        cols = [StarlinkCollector(ctx), el, PositionsCollector(ctx, el), NetworkCollector(ctx),
-                WeatherCollector(ctx), RetentionCollector(ctx)]
+        cols = [StarlinkCollector(ctx), el, PositionsCollector(ctx, el), SkyCollector(ctx, el),
+                NetworkCollector(ctx), WeatherCollector(ctx), RetentionCollector(ctx)]
         ctx.collectors = {c.name: c for c in cols}
 
     async def start(self):

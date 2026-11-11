@@ -112,7 +112,7 @@ def test_snapshot_without_observer_has_no_az_el():
 async def test_hub_slow_client_drops_oldest():
     from app.hub import Hub
     h = Hub(client_queue_size=3)
-    q = h.subscribe()
+    q = h.subscribe().queue
     for i in range(10):
         h.publish("x", i)
     got = [q.get_nowait()["data"] for _ in range(q.qsize())]
@@ -142,3 +142,51 @@ def test_api_auth_and_settings(tmp_path, monkeypatch):
                 ws.receive_json()
         with c.websocket_connect("/ws/telemetry?token=secret-token") as ws:
             assert "topic" in ws.receive_json()
+
+
+# ---------------------------------------------------------------- sky feed (smooth client-side motion)
+def _catmull(p0, p1, p2, p3, u):
+    return 0.5 * (2 * p1 + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u ** 2
+                  + (-p0 + 3 * p1 - 3 * p2 + p3) * u ** 3)
+
+
+def test_sky_interpolation_matches_sgp4_between_samples():
+    """Catmull-Rom through the 1 s SGP4 samples (what the frontend does) vs exact SGP4."""
+    import datetime as dt
+    import numpy as np
+    from app.satellites import visibility
+    from app.satellites.propagation import Constellation
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    con = Constellation([_omm(i, now.strftime("%Y-%m-%dT%H:%M:%S.%f")) for i in range(400)])
+    obs = {"latitude": 10.0, "longitude": 20.0, "altitude_m": 0.0}             # synthetic observer
+    st = visibility.sky_state(con, now - dt.timedelta(seconds=1), obs, 0, steps=4)  # t-1 .. t+2
+    assert st["p"].shape[1] == 4 and len(st["idx"]) > 0
+    worst = 0.0
+    for frac in (0.1, 0.25, 0.5, 0.75, 0.9):
+        exact = visibility.sky_state(con, now + dt.timedelta(seconds=frac), obs, -90, steps=1)
+        pos = {int(con.norad[i]): exact["p"][k, 0] for k, i in enumerate(exact["idx"])}
+        for k, i in enumerate(st["idx"]):
+            p = st["p"][k]
+            interp = _catmull(p[0], p[1], p[2], p[3], frac)
+            e = pos[int(con.norad[i])]
+            # angular error as seen from the observer
+            cosang = np.dot(interp, e) / (np.linalg.norm(interp) * np.linalg.norm(e))
+            worst = max(worst, float(np.degrees(np.arccos(min(1.0, cosang)))))
+    assert worst < 1e-4, worst          # < 0.0001 deg: far below a pixel and below TLE accuracy
+    print("max interpolation error (deg):", worst)
+
+
+def test_hub_optional_topic_only_to_subscribers():
+    from app.hub import Hub
+    h = Hub()
+    a, b = h.subscribe(), h.subscribe()
+    assert not h.wanted("sky")
+    h.set_topic(a, "sky", True)
+    assert h.wanted("sky")
+    h.publish("sky", {"x": 1})
+    h.publish("dish", {"y": 2})
+    assert [m["topic"] for m in [a.queue.get_nowait(), a.queue.get_nowait()]] == ["sky", "dish"]
+    assert b.queue.get_nowait()["topic"] == "dish" and b.queue.empty()
+    assert "sky" not in h.latest                      # high-rate feed is never cached
+    h.unsubscribe(a)
+    assert not h.wanted("sky")

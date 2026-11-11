@@ -62,6 +62,31 @@ def snapshot(con: Constellation, when: dt.datetime, observer: dict | None,
     return out
 
 
+def sky_state(con: Constellation, when: dt.datetime, observer: dict, min_elevation: float,
+              steps: int = 3, step_s: float = 1.0, margin_deg: float = 3.0) -> dict:
+    """Observer-relative ENU positions (km) at when + k*step_s for k = 0..steps-1, for every
+    satellite above (min_elevation - margin) at any of those instants.
+
+    Exact SGP4 samples; the frontend interpolates between them (Catmull-Rom in ENU) for smooth
+    sub-second motion. Each 1 Hz packet covers the next ~2 s, so a late packet never leaves
+    the renderer without data.
+    """
+    o = observer_ecef_km(observer["latitude"], observer["longitude"], observer.get("altitude_m") or 0.0)
+    m = enu_matrix(observer["latitude"], observer["longitude"]).T
+    ps, bad, vis = [], None, None
+    for k in range(steps):
+        r, b = con.itrs_km(when + dt.timedelta(seconds=k * step_s))
+        p = (r - o) @ m
+        el = np.degrees(np.arcsin(np.clip(p[:, 2] / np.linalg.norm(p, axis=1), -1, 1)))
+        ps.append(p)
+        bad = b if bad is None else (bad | b)
+        v = el >= min_elevation - margin_deg
+        vis = v if vis is None else (vis | v)
+    idx = np.where(vis & ~bad)[0]
+    return {"ts": when.timestamp(), "step_s": step_s, "idx": idx,
+            "p": np.stack([p[idx] for p in ps], axis=1)}          # [n, steps, 3]
+
+
 def passes(con: Constellation, norad_id: int, observer: dict, hours_forward: float,
            min_elevation: float) -> list[dict]:
     """Rise/culminate/set windows for one satellite (Skyfield find_events)."""

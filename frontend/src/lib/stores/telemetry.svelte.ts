@@ -13,11 +13,28 @@ class Telemetry {
   health = $state<Record<string, any> | null>(null);
   events = $state<any[]>([]);
   lastMessage = $state(0);
-  private stop: (() => void) | null = null;
+  /** latest 1 Hz sky feed (opt-in); NOT reactive on purpose - read every frame by the sky view */
+  sky: any = null;
+  skyListeners = new Set<(sky: any) => void>();
+  private conn: { stop: () => void; send: (m: object) => void } | null = null;
+  private topics = new Map<string, number>();     // opt-in topic -> number of screens using it
 
   start() {
-    if (this.stop) return;
-    this.stop = openTelemetry((m: Envelope) => this.handle(m), (open) => (this.connected = open));
+    if (this.conn) return;
+    this.conn = openTelemetry((m: Envelope) => this.handle(m), (open) => (this.connected = open),
+      (send) => { for (const [topic, n] of this.topics) if (n > 0) send({ op: "subscribe", topic }); });
+  }
+
+  /** Opt in to a high-rate topic while a screen is shown; returns the unsubscribe function. */
+  want(topic: string): () => void {
+    const n = (this.topics.get(topic) ?? 0) + 1;
+    this.topics.set(topic, n);
+    if (n === 1) this.conn?.send({ op: "subscribe", topic });
+    return () => {
+      const m = (this.topics.get(topic) ?? 1) - 1;
+      this.topics.set(topic, m);
+      if (m === 0) { this.conn?.send({ op: "unsubscribe", topic }); if (topic === "sky") this.sky = null; }
+    };
   }
 
   private handle(m: Envelope) {
@@ -30,6 +47,7 @@ class Telemetry {
       case "elements": this.elements = m.data; break;
       case "health": this.health = m.data; break;
       case "event": this.events = [m.data, ...this.events].slice(0, 200); break;
+      case "sky": this.sky = m.data; for (const f of this.skyListeners) f(m.data); break;
     }
   }
 

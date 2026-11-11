@@ -24,19 +24,33 @@ async def events(request: Request, since: Optional[float] = None, until: Optiona
 
 @ws_router.websocket("/ws/telemetry")
 async def telemetry(ws: WebSocket):
+    """Live stream. Client -> server messages: {"op": "subscribe"|"unsubscribe", "topic": "sky"}
+    to opt in to high-rate feeds (see hub.OPTIONAL_TOPICS)."""
     if not websocket_token_ok(ws):
         await ws.close(code=4401)
         return
     await ws.accept()
     hub = ws.app.state.ctx.hub
-    q = hub.subscribe()
-    try:
+    client = hub.subscribe()
+
+    async def receive():
+        while True:
+            msg = await ws.receive_json()
+            if isinstance(msg, dict) and msg.get("op") in ("subscribe", "unsubscribe"):
+                hub.set_topic(client, str(msg.get("topic")), msg["op"] == "subscribe")
+
+    async def send():
         for msg in list(hub.latest.values()):      # initial snapshot of every topic
             await ws.send_json(msg)
         while True:
-            msg = await q.get()
+            msg = await client.queue.get()
             await asyncio.wait_for(ws.send_json(msg), timeout=10)
-    except (WebSocketDisconnect, asyncio.TimeoutError, RuntimeError):
-        pass
+
+    tasks = [asyncio.create_task(receive()), asyncio.create_task(send())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
-        hub.unsubscribe(q)
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        hub.unsubscribe(client)

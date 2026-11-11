@@ -1,62 +1,91 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { api } from "../lib/api/client";
   import { telemetry as t } from "../lib/stores/telemetry.svelte";
-  import SkyPlot from "../lib/components/SkyPlot.svelte";
+  import { SkyInterpolator, type SkyPoint } from "../lib/sky";
+  import SkyCanvas from "../lib/components/SkyCanvas.svelte";
   import QualityBadge from "../lib/components/QualityBadge.svelte";
   import { ago, clock, dateTime } from "../lib/format";
 
+  const sky = new SkyInterpolator();
+  let skyState = $state<any>(null);          // latest packet header (availability, observer, ...)
+  let rows = $state<SkyPoint[]>([]);         // table, refreshed ~4x/s
+  let stats = $state<{ fps: number; frameMs: number; drawMs: number } | null>(null);
   let selected = $state<number | null>(null);
   let passes = $state<any>(null);
   let passErr = $state("");
-  const s = $derived(t.satellites);
-  const sats = $derived<any[]>(s?.visible ?? []);
-  const sel = $derived(sats.find((x) => x.norad_id === selected));
-  const az = (k: string) => t.dishMetric(k)?.value as number | undefined;
-  const boresight = $derived(az("alignment.boresight_azimuth") != null
-    ? { az: az("alignment.boresight_azimuth")!, el: az("alignment.boresight_elevation")! } : null);
-  const desired = $derived(az("alignment.desired_boresight_azimuth") != null
-    ? { az: az("alignment.desired_boresight_azimuth")!, el: az("alignment.desired_boresight_elevation")! } : null);
+  let meta = $state<Record<number, any>>({});  // object_id / epoch from /api/satellites/visible
+
+  const sel = $derived(rows.find((x) => x.norad_id === selected));
+  const d = (k: string) => t.dishMetric(k)?.value as number | undefined;
+  const boresight = $derived(d("alignment.boresight_azimuth") != null
+    ? { az: d("alignment.boresight_azimuth")!, el: d("alignment.boresight_elevation")! } : null);
+  const desired = $derived(d("alignment.desired_boresight_azimuth") != null
+    ? { az: d("alignment.desired_boresight_azimuth")!, el: d("alignment.desired_boresight_elevation")! } : null);
+
+  const loadMeta = () => api("/api/satellites/visible").then((r) => {
+    if (r.satellites) meta = Object.fromEntries(r.satellites.map((s: any) => [s.norad_id, s]));
+  }).catch(() => {});
+
+  onMount(() => {
+    const onPacket = (p: any) => { sky.ingest(p); skyState = { ...p, sats: undefined }; };
+    t.skyListeners.add(onPacket);
+    if (t.sky) onPacket(t.sky);
+    const release = t.want("sky");                         // backend computes the feed only now
+    const tick = setInterval(() => {
+      rows = sky.at(Date.now() / 1000).sort((a, b) => b.elevation_deg - a.elevation_deg);
+    }, 250);
+    loadMeta();
+    return () => { release(); t.skyListeners.delete(onPacket); clearInterval(tick); sky.clear(); };
+  });
 
   async function pick(id: number) {
     selected = id;
     passes = null; passErr = "";
+    if (!meta[id]) loadMeta();
     try { passes = await api(`/api/satellites/passes?norad_id=${id}&hours=24`); }
     catch (e: any) { passErr = e.message; }
   }
 </script>
 
 <section>
-  {#if !s}
+  {#if !skyState}
     <div class="card muted">Waiting for the satellite engine…</div>
-  {:else if !s.available || !s.observer}
+  {:else if !skyState.available}
     <div class="card warn">
-      <b>Observer location not configured.</b><br />
-      <span class="muted">{s.reason}. Positions need a real location: enable local location access on the dish
-        (Starlink app) or enter coordinates in Settings. No example coordinates are assumed.</span>
+      <b>{skyState.reason === "observer location not configured" ? "Observer location not configured." : skyState.reason}</b><br />
+      <span class="muted">Positions need a real location: enable local location access on the dish (Starlink app)
+        or enter coordinates in Settings. No example coordinates are assumed.</span>
     </div>
   {:else}
     <div class="card small row">
-      <span>{sats.length} of {s.count} satellites above {s.min_elevation}° <QualityBadge quality="calculated" /></span>
+      <span>{rows.length} satellites above {skyState.min_elevation}° <QualityBadge quality="calculated" /></span>
       <span class="spacer"></span>
-      <span class="muted">observer: {s.observer.source === "dish_gps" ? "dish GPS" : "manual"} · {clock(s.ts)}</span>
+      <span class="muted">observer: {skyState.observer.source === "dish_gps" ? "dish GPS" : "manual"}
+        {#if stats} · {stats.fps.toFixed(0)} fps ({stats.frameMs.toFixed(1)} ms/frame, draw {stats.drawMs.toFixed(2)} ms){/if}</span>
     </div>
     <div class="card" style:margin-top="8px">
-      <SkyPlot {sats} minElevation={s.min_elevation} {selected} {boresight} {desired} onpick={pick} />
+      <SkyCanvas points={() => sky.at(Date.now() / 1000)} minElevation={skyState.min_elevation}
+                 {selected} {boresight} {desired} onpick={pick} onstats={(s) => (stats = s)} />
       <div class="legend small muted">
         <span><i style:background="var(--blue)"></i>satellite (calculated)</span>
         <span><i class="cross"></i>dish boresight (observed)</span>
         <span><i class="ring"></i>desired boresight</span>
       </div>
     </div>
-    <p class="small muted disclaimer">Geometric visibility from CelesTrak orbital elements. A visible satellite is not
-      necessarily serving or eligible to serve this dish; the serving satellite is not exposed by the local API.</p>
+    <p class="small muted disclaimer">Exact SGP4 positions every second, interpolated in between for smooth motion.
+      Geometric visibility from CelesTrak orbital elements: a visible satellite is not necessarily serving or
+      eligible to serve this dish; the serving satellite is not exposed by the local API.</p>
 
-    {#if sel}
+    {#if selected !== null}
       <div class="card">
-        <b>{sel.name}</b> <span class="muted">NORAD {sel.norad_id} · {sel.object_id}</span><br />
-        az {sel.azimuth_deg.toFixed(1)}° · el {sel.elevation_deg.toFixed(1)}° · {sel.range_km.toFixed(0)} km ·
-        alt {sel.altitude_km.toFixed(0)} km <QualityBadge quality="calculated" />
-        <div class="small muted">elements epoch {sel.epoch} UTC</div>
+        <b>{sel?.name ?? meta[selected]?.name ?? `NORAD ${selected}`}</b>
+        <span class="muted">NORAD {selected}{meta[selected]?.object_id ? ` · ${meta[selected].object_id}` : ""}</span><br />
+        {#if sel}
+          az {sel.azimuth_deg.toFixed(2)}° · el {sel.elevation_deg.toFixed(2)}° · {sel.range_km.toFixed(1)} km
+          <QualityBadge quality="calculated" />
+        {:else}<span class="muted">now below {skyState.min_elevation}°</span>{/if}
+        {#if meta[selected]?.epoch}<div class="small muted">elements epoch {meta[selected].epoch} UTC</div>{/if}
         <h2>Passes, next 24 h <QualityBadge quality="predicted" /></h2>
         {#if passErr}<span style:color="var(--red)">{passErr}</span>
         {:else if !passes}<span class="muted">calculating…</span>
@@ -77,7 +106,7 @@
       <table>
         <thead><tr><th>satellite</th><th>az°</th><th>el°</th><th>range km</th></tr></thead>
         <tbody>
-          {#each sats as x (x.norad_id)}
+          {#each rows as x (x.norad_id)}
             <tr class:sel={x.norad_id === selected} onclick={() => pick(x.norad_id)}>
               <td>{x.name}</td><td>{x.azimuth_deg.toFixed(1)}</td><td>{x.elevation_deg.toFixed(1)}</td><td>{x.range_km.toFixed(0)}</td>
             </tr>
