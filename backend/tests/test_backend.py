@@ -190,3 +190,27 @@ def test_hub_optional_topic_only_to_subscribers():
     assert "sky" not in h.latest                      # high-rate feed is never cached
     h.unsubscribe(a)
     assert not h.wanted("sky")
+
+
+# ---------------------------------------------------------------- warped map backdrop
+def test_map_warp_geometry():
+    """Plot centre = observer; each ring maps to the ground range of the shell geometry."""
+    import math
+    from app import maps
+    lat0, lon0 = 41.5, 13.4
+    la, lo, inside = maps.plot_to_ground(181, lat0, lon0, margin_px=0)
+    c, R = 90, 90.5
+    assert abs(la[c, c] - lat0) < 0.05 and abs(lo[c, c] - lon0) < 0.05
+    def ground_km(y, x):
+        a1, o1, a2, o2 = map(math.radians, (lat0, lon0, la[y, x], lo[y, x]))
+        return 2 * 6371 * math.asin(math.sqrt(math.sin((a2 - a1) / 2) ** 2
+                                              + math.cos(a1) * math.cos(a2) * math.sin((o2 - o1) / 2) ** 2))
+    for el in (60, 30, 10):
+        rpx = R * (90 - el) / 90
+        y = int(round(c - rpx))                                   # due north of the centre
+        el_px = 90 * (1 - (c + 0.5 - (y + 0.5)) / R)              # elevation that pixel really has
+        e = math.radians(el_px)
+        expect = (math.acos(6371 / (6371 + maps.SHELL_KM) * math.cos(e)) - e) * 6371
+        assert abs(ground_km(y, c) - expect) < 1.0, (el, ground_km(y, c), expect)
+        assert la[y, c] > lat0 and abs(lo[y, c] - lon0) < 1e-6     # north is up
+    assert not inside[0, 0] and inside[c, c]

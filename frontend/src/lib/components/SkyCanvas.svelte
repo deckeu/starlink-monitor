@@ -4,9 +4,13 @@
   // Satellites: CALCULATED. Dish boresight / desired boresight: OBSERVED (diagnostics).
   import { onMount } from "svelte";
   import type { SkyPoint } from "../sky";
+  import { apiBlob } from "../api/client";
 
-  let { points, minElevation = 10, selected = null, boresight = null, desired = null, onpick, onstats }:
+  let { points, minElevation = 10, selected = null, boresight = null, desired = null, onpick, onstats,
+        mapStyle = "none", mapInfo = null, onmapstate }:
     { points: () => SkyPoint[]; minElevation?: number; selected?: number | null;
+      mapStyle?: string; mapInfo?: { attribution: string; dim: number } | null;
+      onmapstate?: (s: { loading: boolean; error: string }) => void;
       boresight?: { az: number; el: number } | null; desired?: { az: number; el: number } | null;
       onpick?: (norad: number) => void; onstats?: (s: { fps: number; frameMs: number; drawMs: number }) => void } = $props();
 
@@ -15,6 +19,8 @@
   let bg: HTMLCanvasElement | null = null;          // cached static layer
   let size = 0, dpr = 1;
   let hover: { x: number; y: number } | null = null;
+  let mapImg: ImageBitmap | null = null;
+  let mapKey = "";
   let last: SkyPoint[] = [];
 
   const C = { horizon: "#11161b", line: "#2c3238", ring: "#2c3238", mask: "#39c5bb66", muted: "#8b949e",
@@ -32,7 +38,15 @@
     const g = bg.getContext("2d")!;
     const c = size / 2, r = R();
     g.fillStyle = C.horizon; g.strokeStyle = C.line; g.lineWidth = dpr;
-    g.beginPath(); g.arc(c, c, r, 0, 2 * Math.PI); g.fill(); g.stroke();
+    g.beginPath(); g.arc(c, c, r, 0, 2 * Math.PI); g.fill();
+    if (mapImg && mapStyle !== "none") {
+      // ground below each sky direction at the Starlink shell (backend-warped, same projection)
+      g.save(); g.beginPath(); g.arc(c, c, r, 0, 2 * Math.PI); g.clip();
+      g.drawImage(mapImg, 0, 0, size, size);
+      if (mapInfo?.dim) { g.fillStyle = `rgba(17,22,27,${mapInfo.dim})`; g.fillRect(0, 0, size, size); }
+      g.restore();
+    }
+    g.beginPath(); g.arc(c, c, r, 0, 2 * Math.PI); g.stroke();
     g.strokeStyle = C.ring;
     for (const e of [30, 60]) { g.beginPath(); g.arc(c, c, (r * (90 - e)) / 90, 0, 2 * Math.PI); g.stroke(); }
     g.beginPath(); g.moveTo(c - r, c); g.lineTo(c + r, c); g.moveTo(c, c - r); g.lineTo(c, c + r); g.stroke();
@@ -116,6 +130,7 @@
       canvas.width = canvas.height = size;
       canvas.style.width = canvas.style.height = `${css}px`;
       drawBackground();
+      loadMap();
     };
     const ro = new ResizeObserver(resize);
     ro.observe(wrap);
@@ -143,7 +158,26 @@
     return () => { cancelAnimationFrame(raf); ro.disconnect(); };
   });
 
-  $effect(() => { minElevation; if (size) drawBackground(); });
+  $effect(() => { minElevation; mapInfo; if (size) drawBackground(); });
+
+  // (re)load the warped map when the style or the canvas size changes
+  async function loadMap() {
+    if (!size || mapStyle === "none") { mapImg = null; mapKey = ""; drawBackground(); return; }
+    const key = `${mapStyle}|${size}|${dpr}`;
+    if (key === mapKey) return;
+    mapKey = key;
+    onmapstate?.({ loading: true, error: "" });
+    try {
+      const blob = await apiBlob(`/api/map/sky?style=${mapStyle}&size=${size}&margin=${14 * dpr}`);
+      if (key !== mapKey) return;                       // a newer request superseded this one
+      mapImg = await createImageBitmap(blob);
+      onmapstate?.({ loading: false, error: "" });
+    } catch (e: any) {
+      if (key === mapKey) { mapImg = null; onmapstate?.({ loading: false, error: e.message }); }
+    }
+    drawBackground();
+  }
+  $effect(() => { mapStyle; loadMap(); });
 </script>
 
 <div bind:this={wrap} class="wrap">

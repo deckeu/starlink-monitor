@@ -15,6 +15,12 @@
   let passes = $state<any>(null);
   let passErr = $state("");
   let meta = $state<Record<number, any>>({});  // object_id / epoch from /api/satellites/visible
+  const MAPS = [["none", "None"], ["satellite", "Satellite"], ["street", "Street"], ["dark", "Dark"]] as const;
+  let mapStyle = $state(localStorage.getItem("skyMap") ?? "satellite");
+  let mapStyles = $state<Record<string, { attribution: string; dim: number }>>({});
+  let shellKm = $state(550);
+  let mapState = $state({ loading: false, error: "" });
+  $effect(() => { localStorage.setItem("skyMap", mapStyle); });
 
   const sel = $derived(rows.find((x) => x.norad_id === selected));
   const d = (k: string) => t.dishMetric(k)?.value as number | undefined;
@@ -36,6 +42,7 @@
       rows = sky.at(Date.now() / 1000).sort((a, b) => b.elevation_deg - a.elevation_deg);
     }, 250);
     loadMeta();
+    api("/api/map/styles").then((r) => { mapStyles = r.styles; shellKm = r.shell_km; }).catch(() => {});
     return () => { release(); t.skyListeners.delete(onPacket); clearInterval(tick); sky.clear(); };
   });
 
@@ -65,15 +72,30 @@
         {#if stats} · {stats.fps.toFixed(0)} fps ({stats.frameMs.toFixed(1)} ms/frame, draw {stats.drawMs.toFixed(2)} ms){/if}</span>
     </div>
     <div class="card" style:margin-top="8px">
+      <div class="row maprow small">
+        <span class="muted">Map</span>
+        {#each MAPS as [k, label]}
+          <button class:primary={mapStyle === k} onclick={() => (mapStyle = k)}>{label}</button>
+        {/each}
+        <span class="spacer"></span>
+        {#if mapState.loading}<span class="muted">loading map…</span>{/if}
+        {#if mapState.error}<span style:color="var(--red)">{mapState.error}</span>{/if}
+      </div>
       <SkyCanvas points={() => sky.at(Date.now() / 1000)} minElevation={skyState.min_elevation}
-                 {selected} {boresight} {desired} onpick={pick} onstats={(s) => (stats = s)} />
+                 {selected} {boresight} {desired} onpick={pick} onstats={(s) => (stats = s)}
+                 {mapStyle} mapInfo={mapStyles[mapStyle] ?? null} onmapstate={(s) => (mapState = s)} />
       <div class="legend small muted">
         <span><i style:background="var(--blue)"></i>satellite (calculated)</span>
         <span><i class="cross"></i>dish boresight (observed)</span>
         <span><i class="ring"></i>desired boresight</span>
       </div>
+      {#if mapStyle !== "none" && mapStyles[mapStyle]}<div class="attr">{mapStyles[mapStyle].attribution}</div>{/if}
     </div>
-    <p class="small muted disclaimer">Exact SGP4 positions every second, interpolated in between for smooth motion.
+    <p class="small muted disclaimer">{#if mapStyle !== "none"}Map: the ground below each point of the sky at the
+      Starlink shell height ({shellKm} km), so a satellite sits over the place it is flying above (lower satellites
+      are slightly offset). Centre = your dish, rim = ~2500 km away.{/if}
+      Exact SGP4 positions every second,
+      interpolated in between for smooth motion.
       Geometric visibility from CelesTrak orbital elements: a visible satellite is not necessarily serving or
       eligible to serve this dish; the serving satellite is not exposed by the local API.</p>
 
@@ -131,4 +153,7 @@
                     linear-gradient(var(--teal), var(--teal)) center/2px 100% no-repeat; }
   .legend i.ring { border: 1px dashed var(--amber); }
   .disclaimer { margin: 6px 2px 10px; }
+  .maprow { margin-bottom: 6px; gap: 4px; }
+  .attr { font-size: 9px; color: var(--muted); text-align: right; margin-top: 2px; }
+  .maprow button { padding: 2px 8px; font-size: 11px; }
 </style>

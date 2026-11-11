@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
+from .. import maps
+from ..config import data_dir
 from ..satellites import visibility
 
 router = APIRouter()
@@ -59,3 +61,23 @@ async def sat_passes(request: Request, norad_id: int, hours: float = Query(12, g
         raise HTTPException(404, f"NORAD {norad_id} not in the loaded dataset")
     return {"norad_id": norad_id, "observer": obs, "min_elevation": min_el, "hours": hours,
             "quality": "predicted", "passes": w}
+
+
+@router.get("/api/map/styles")
+async def map_styles():
+    return {"styles": {k: {"attribution": v["attribution"], "dim": v["dim"]} for k, v in maps.STYLES.items()},
+            "shell_km": maps.SHELL_KM}
+
+
+@router.get("/api/map/sky")
+async def map_sky(request: Request, style: str = "satellite", size: int = Query(..., ge=64, le=4096),
+                  margin: float = Query(0, ge=0, le=200)):
+    """Map backdrop warped into the sky plot's projection (PNG, transparent outside the horizon)."""
+    obs = request.app.state.ctx.observer()
+    if obs is None:
+        raise HTTPException(409, "observer location not configured")
+    if style not in maps.STYLES:
+        raise HTTPException(404, f"unknown map style {style!r}")
+    png = await maps.render(data_dir() / "map_cache", style, size, obs["latitude"], obs["longitude"], margin)
+    return Response(png, media_type="image/png", headers={
+        "X-Attribution": maps.STYLES[style]["attribution"], "Cache-Control": "no-store"})

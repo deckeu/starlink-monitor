@@ -47,6 +47,17 @@ export async function api<T = any>(path: string, init: RequestInit = {}): Promis
   return body as T;
 }
 
+/** Authenticated binary GET (images). */
+export async function apiBlob(path: string): Promise<Blob> {
+  const { base, token } = await connection();
+  const r = await fetch(base + path, { headers: { Authorization: `Bearer ${token}` } });
+  if (!r.ok) {
+    const body = await r.json().catch(() => null);
+    throw new Error(typeof body?.detail === "string" ? body.detail : `HTTP ${r.status}`);
+  }
+  return r.blob();
+}
+
 /** Live telemetry stream with automatic reconnect (backend restarts, sleep/resume).
  *  `onOpen(send)` runs on every (re)connect so subscriptions can be re-sent. */
 export function openTelemetry(onMessage: (m: Envelope) => void, onState: (open: boolean) => void,

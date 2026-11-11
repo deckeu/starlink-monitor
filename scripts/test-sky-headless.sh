@@ -6,7 +6,9 @@ OUT=${1:-$TMPDIR/sky-test}; mkdir -p "$OUT/data"
 cd "$(dirname "$0")/.."
 export STARLINK_MONITOR_DATA_DIR="$OUT/data" STARLINK_MONITOR_CONFIG="$OUT/config.toml" XDG_CONFIG_HOME="$OUT/xdg"
 cp ~/.local/share/starlink-monitor/omm_cache.json "$OUT/data/" 2>/dev/null
-printf '[location]\nsource = "manual"\nlatitude = 45.0\nlongitude = 10.0\naltitude_m = 100.0\n' > "$OUT/config.toml"   # test fixture
+# reuse the real tile cache (never re-download tiles for tests) and the user's configured location
+ln -sfn ~/.local/share/starlink-monitor/map_cache "$OUT/data/map_cache"
+grep -A4 '^\[location\]' ~/.config/starlink-monitor/config.toml > "$OUT/config.toml"
 src-tauri/target/debug/starlink-monitor >"$OUT/app.log" 2>&1 &
 APP=$!
 for _ in $(seq 1 150); do win=$(xdotool search --name '^Starlink Monitor$' 2>/dev/null | head -1); [ -n "$win" ] && break; sleep 0.1; done
@@ -18,6 +20,11 @@ echo "--- Overview tab:"; pidstat_win
 xdotool mousemove $((px + 105 + 98)) 55 click 1; sleep 3
 echo "--- Satellites tab:"; pidstat_win
 import -window root -crop 560x700+$((px - 20))+0 "$OUT/sky1.png"; sleep 0.5
+# map selector (row ~141 px from the top; x offsets of None/Satellite/Street/Dark in the crop)
+for m in Street:213 Dark:261 None:97 Satellite:155; do
+  xdotool mousemove $((px - 20 + ${m#*:})) 141 click 1; sleep 2
+  import -window root -crop 560x700+$((px - 20))+0 "$OUT/map-${m%%:*}.png"
+done
 import -window root -crop 560x700+$((px - 20))+0 "$OUT/sky2.png"
 grep -cE '"op": ?"subscribe"' "$OUT/app.log" >/dev/null; grep -E 'sky' "$OUT/app.log" | head -3
 xdotool mousemove $((px + 105)) 55 click 1; sleep 2.5
