@@ -12,11 +12,15 @@ fn main() {
         if std::env::var_os("GDK_BACKEND").is_none() {
             std::env::set_var("GDK_BACKEND", "x11");
         }
-        // WebKitGTK paces requestAnimationFrame from the display's vblank (DMA-BUF renderer).
-        // Throttle it to TARGET_FPS; WebKit only accepts exact divisors of the refresh rate
-        // (240 Hz -> 120 ok) and otherwise runs at full rate, where the sky view's own frame
-        // cap still holds ~TARGET_FPS. Do NOT set WEBKIT_DISABLE_DMABUF_RENDERER by default:
-        // the legacy renderer it selects is pinned to a 60 Hz timer.
+        // WebKitGTK's DMA-BUF renderer cannot allocate GBM buffers on the NVIDIA driver under
+        // XWayland ("Failed to create GBM buffer ... Invalid argument") and shows a BLANK
+        // window. The legacy renderer works but paces requestAnimationFrame with a fixed 60 Hz
+        // timer. Override with WEBKIT_DISABLE_DMABUF_RENDERER=0 to experiment.
+        if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
+        // Only effective with a vblank-paced renderer; WebKit accepts exact divisors of the
+        // refresh rate (240 Hz -> 120) and ignores it otherwise.
         if std::env::var_os("WEBKIT_DISPLAY_REFRESH_THROTTLE_FPS").is_none() {
             std::env::set_var("WEBKIT_DISPLAY_REFRESH_THROTTLE_FPS", TARGET_FPS.to_string());
         }
