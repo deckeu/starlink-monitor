@@ -121,13 +121,14 @@
     ro.observe(wrap);
     resize();
 
-    // render loop on display frames, capped at one draw per 8 ms (125 Hz): smooth on any
-    // monitor, and on 240 Hz screens it draws every second refresh instead of every one.
-    const MIN_FRAME_MS = 8;
+    // render loop on display frames, capped at TARGET_FPS (120): every frame on a 120 Hz
+    // screen, every second refresh on 240 Hz, every frame (=60) where the display is slower.
+    const TARGET_FPS = 120;
+    const MIN_FRAME_MS = 1000 / TARGET_FPS;
     let raf = 0, prev = performance.now(), lastDraw = 0, frames = 0, acc = 0, drawAcc = 0, statT = prev;
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
-      if (now - lastDraw < MIN_FRAME_MS - 0.5) return;
+      if (now - lastDraw < MIN_FRAME_MS - 1) return;     // 1 ms tolerance for vblank jitter
       lastDraw = now;
       const t0 = performance.now();
       draw();
