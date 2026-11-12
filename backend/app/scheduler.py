@@ -126,6 +126,7 @@ class ElementsCollector(Collector):
         self.source: Optional[str] = None
         self.retrieved: Optional[float] = None
         self._next_ok = 0.0
+        self.last_error: Optional[str] = None
 
     max_backoff = 3600.0
 
@@ -161,7 +162,7 @@ class ElementsCollector(Collector):
         c = self.constellation
         return {"count": len(c) if c else 0, "source": self.source, "retrieved": self.retrieved,
                 "newest_epoch": c.newest_epoch if c else None, "oldest_epoch": c.oldest_epoch if c else None,
-                "next_refresh_after": self._next_ok or None}
+                "next_refresh_after": self._next_ok or None, "last_error": self.last_error}
 
     async def collect(self):
         if self.retrieved and time.time() - self.retrieved < self.refresh_seconds() - 60:
@@ -174,12 +175,20 @@ class ElementsCollector(Collector):
         except Exception as e:
             if "limit requests" in str(e).lower() or "403" in str(e):
                 self._next_ok = time.time() + self.RATE_LIMIT_BACKOFF
+                self.last_error = ("CelesTrak refused the download (HTTP 403). It serves each data update only "
+                                   "once per internet address - another device or app on this connection has "
+                                   "probably fetched it already.")
+            else:
+                self._next_ok = 0.0
+                self.last_error = f"download failed: {e}"[:200]
+            self.ctx.hub.publish("elements", self.status())
             if self.constellation is not None:        # keep serving the cached dataset
                 self.ctx.event(self.name, "collector", "warning",
                                f"OMM refresh failed, keeping cached data ({len(self.constellation)} sats): {e}"[:300])
                 return
             raise
         now = time.time()
+        self.last_error, self._next_ok = None, 0.0
         celestrak.save_cache(data_dir(), recs, src, now)
         self.ctx.repo.replace_elements(recs, src, now)
         self._install(recs, src, now)

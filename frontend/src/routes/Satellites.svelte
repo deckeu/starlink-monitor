@@ -213,13 +213,19 @@
     </div>
   {/if}
 
-  {#if t.elements}
+  {#if t.elements && !t.elements.count}
+    <p class="small nodata">⚠ No satellite orbital data yet.
+      {#if t.elements.last_error}{t.elements.last_error}{/if}
+      {#if t.elements.next_refresh_after}Next try at {new Date(t.elements.next_refresh_after * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.{:else}Retrying in a few minutes.{/if}
+      Dish data is not affected.</p>
+  {:else if t.elements}
     <p class="small muted">Orbital data: {t.elements.count} satellites · retrieved {ago(t.elements.retrieved)} ·
       newest epoch {ago(t.elements.newest_epoch)}</p>
   {/if}
 </section>
 
 <style>
+  .nodata { color: var(--amber); }
   .warn { outline: 1px solid var(--amber); }
   .list { max-height: 300px; overflow: auto; padding: 0; }
   .legend { display: flex; gap: 14px; justify-content: center; margin-top: 4px; }

@@ -241,6 +241,9 @@ def desktop(title: str, body: str, persistent: bool, sound: bool = True) -> None
         raise RuntimeError((r.stderr or b"").decode(errors="replace").strip()[:150] or "gdbus failed")
 
 
+APP_ID = "space.lpenna.starlinkmonitor"     # tauri.conf.json "identifier"
+
+
 def _toast(title: str, body: str, persistent: bool, sound: bool = True) -> None:
     import os
     # "reminder" toasts stay on screen until the user clicks (needs at least one button)
@@ -254,7 +257,11 @@ def _toast(title: str, body: str, persistent: bool, sound: bool = True) -> None:
     ps = ("[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null;"
           "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType=WindowsRuntime] | Out-Null;"
           "$x = New-Object Windows.Data.Xml.Dom.XmlDocument; $x.LoadXml($env:SM_TOAST);"
-          "$app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe';"
+          # Show the toast as "Starlink Monitor": the installer registers this AppUserModelID on
+          # its Start-menu shortcut. Without it (dev runs) Windows drops such toasts, so fall back
+          # to PowerShell's own ID.
+          f"$app = '{APP_ID}'; if (-not (Get-StartApps | Where-Object AppID -eq $app)) "
+          "{ $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe' };"
           "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show("
           "[Windows.UI.Notifications.ToastNotification]::new($x))")
     r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps],
