@@ -1,6 +1,6 @@
 [package]
 name = "starlink-monitor"
-version = "0.1.0"
+version = "0.1.1"
 description = "Starlink Monitor - local-first Starlink dish, satellite and network monitor"
 authors = ["Lorenzo"]
 edition = "2024"
