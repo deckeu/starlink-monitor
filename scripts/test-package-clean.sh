@@ -8,6 +8,7 @@ set -uo pipefail
 KIND=${1:-rpm}; OUT=${2:-$TMPDIR/pkg-test}; rm -rf "$OUT"; mkdir -p "$OUT/data"
 # seed the orbital cache: CelesTrak blocks repeated downloads (never re-download for tests)
 cp ~/.local/share/starlink-monitor/omm_cache.json "$OUT/data/" 2>/dev/null
+printf '[notifications]\ndesktop = false\n' > "$OUT/config.toml"     # never notify from tests
 cd "$(dirname "$0")/.."
 BUNDLE=src-tauri/target/release/bundle
 fail=0; check() { if eval "$2"; then echo "PASS  [$KIND] $1"; else echo "FAIL  [$KIND] $1"; fail=1; fi; }
