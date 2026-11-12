@@ -22,7 +22,7 @@ if (-not (Test-Path backend\app\generated\__init__.py)) { New-Item backend\app\g
 Push-Location backend
 Remove-Item -Recurse -Force build, dist -ErrorAction SilentlyContinue
 & ..\$py -m PyInstaller --noconfirm --clean --onedir --name starlink-backend --paths . `
-    --add-data "..\config\default.toml;config" --collect-data skyfield `
+    --add-data "..\config\default.toml;config" --add-data "..\src-tauri\icons\128x128.png;src-tauri\icons" --collect-data skyfield `
     --collect-submodules app --collect-submodules uvicorn --collect-submodules starlink_grpc `
     --hidden-import aiosqlite --hidden-import sqlalchemy.dialects.sqlite.aiosqlite `
     --log-level WARN starlink_backend.py; Check "PyInstaller"   # no --noconsole: it makes sys.stdout None (READY line); the shell hides the console via CREATE_NO_WINDOW

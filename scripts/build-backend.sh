@@ -16,6 +16,7 @@ rm -rf build dist
 $PY -m PyInstaller --noconfirm --clean --onedir --name starlink-backend \
   --paths . \
   --add-data "../config/default.toml:config" \
+  --add-data "../src-tauri/icons/128x128.png:src-tauri/icons" \
   --collect-data skyfield \
   --collect-submodules app \
   --collect-submodules uvicorn \
