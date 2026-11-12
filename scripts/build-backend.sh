@@ -20,6 +20,7 @@ $PY -m PyInstaller --noconfirm --clean --onedir --name starlink-backend \
   --collect-data skyfield \
   --collect-submodules app \
   --collect-submodules uvicorn \
+  --collect-submodules websockets \
   --collect-submodules starlink_grpc \
   --hidden-import aiosqlite --hidden-import sqlalchemy.dialects.sqlite.aiosqlite \
   --log-level WARN \
@@ -36,6 +37,16 @@ PID=$!
 for _ in $(seq 1 300); do grep -q STARLINK_BACKEND_READY "$SMOKE/out.log" && break; kill -0 $PID 2>/dev/null || break; sleep 0.1; done
 if grep -q STARLINK_BACKEND_READY "$SMOKE/out.log"; then
   echo "smoke test: READY ok ($(grep -o 'READY.*' "$SMOKE/out.log" | head -1))"
+  # the panel's live connection: WebSocket upgrade + first message
+  PORT=$(grep -o 'READY.*' "$SMOKE/out.log" | head -1 | sed 's/.*"port": *\([0-9]*\).*/\1/')
+  $PY - "$PORT" <<'PY' || { echo "smoke test FAILED: WebSocket"; kill $PID; exit 1; }
+import asyncio, sys, websockets
+async def main():
+    async with websockets.connect(f"ws://127.0.0.1:{sys.argv[1]}/ws/telemetry?token=smoke") as ws:
+        m = await asyncio.wait_for(ws.recv(), 15)
+        print(f"smoke test: WebSocket ok, first message {len(m)} bytes")
+asyncio.run(main())
+PY
   kill -TERM $PID; wait $PID 2>/dev/null || true
   grep -q "stopped cleanly" "$SMOKE/logs/backend.log" && echo "smoke test: clean stop ok"
 else

@@ -53,6 +53,20 @@ def _ensure_std_streams():
             pass
 
 
+def _check_websocket_support():
+    """The panel's live connection is a WebSocket; without a WS library uvicorn just rejects
+    every upgrade ("Unsupported upgrade request") and the panel waits forever. Fail loudly."""
+    try:
+        import websockets  # noqa: F401
+    except ImportError:
+        try:
+            import wsproto  # noqa: F401
+        except ImportError:
+            logging.getLogger("backend").critical(
+                "no WebSocket library (websockets/wsproto) - the panel cannot connect; broken build")
+            raise SystemExit(3)
+
+
 def setup_logging():
     _ensure_std_streams()
     d = data_dir() / "logs"
@@ -84,6 +98,7 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=None)
     args = ap.parse_args(argv)
     setup_logging()
+    _check_websocket_support()
 
     if args.dev:
         token, port = os.environ.get("STARLINK_MONITOR_TOKEN", "dev"), args.port or 8765

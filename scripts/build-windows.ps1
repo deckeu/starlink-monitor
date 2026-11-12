@@ -23,7 +23,7 @@ Push-Location backend
 Remove-Item -Recurse -Force build, dist -ErrorAction SilentlyContinue
 & ..\$py -m PyInstaller --noconfirm --clean --onedir --name starlink-backend --paths . `
     --add-data "..\config\default.toml;config" --add-data "..\src-tauri\icons\128x128.png;src-tauri\icons" --collect-data skyfield `
-    --collect-submodules app --collect-submodules uvicorn --collect-submodules starlink_grpc `
+    --collect-submodules app --collect-submodules uvicorn --collect-submodules websockets --collect-submodules starlink_grpc `
     --hidden-import aiosqlite --hidden-import sqlalchemy.dialects.sqlite.aiosqlite `
     --log-level WARN starlink_backend.py; Check "PyInstaller"   # no --noconsole: it makes sys.stdout None (READY line); the shell hides the console via CREATE_NO_WINDOW
 Pop-Location
@@ -49,6 +49,15 @@ Write-Host "smoke test: READY on port $port"
 $h = @{ Authorization = "Bearer smoke" }
 $health = Invoke-RestMethod "http://127.0.0.1:$port/health" -Headers $h
 Write-Host "smoke test: /health status=$($health.status) version=$($health.version)"
+# live telemetry WebSocket (the panel's connection): must upgrade and deliver a message
+$ws = New-Object System.Net.WebSockets.ClientWebSocket
+$ws.ConnectAsync([Uri]"ws://127.0.0.1:$port/ws/telemetry?token=smoke", [Threading.CancellationToken]::None).Wait(10000) | Out-Null
+if ($ws.State -ne "Open") { throw "smoke test: WebSocket /ws/telemetry did not open (state $($ws.State))" }
+$buf = New-Object byte[] 65536
+$rx = $ws.ReceiveAsync([ArraySegment[byte]]::new($buf), [Threading.CancellationToken]::None)
+if (-not $rx.Wait(15000) -or $rx.Result.Count -le 0) { throw "smoke test: no WebSocket message within 15 s" }
+Write-Host "smoke test: WebSocket open, first message $($rx.Result.Count) bytes"
+$ws.Abort()
 Invoke-RestMethod -Method Post "http://127.0.0.1:$port/api/shutdown" -Headers $h | Out-Null
 if (-not $p.WaitForExit(15000)) { $p.Kill(); throw "smoke test: backend did not stop after /api/shutdown" }
 if (-not (Select-String -Path "$smoke\logs\backend.log" -Pattern "stopped cleanly" -Quiet)) { throw "smoke test: no clean stop in backend.log" }
