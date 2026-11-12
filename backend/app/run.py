@@ -39,7 +39,22 @@ class RedactTokens(logging.Filter):
         return True
 
 
+def _ensure_std_streams():
+    """A Windows backend started by a GUI app (desktop shortcut, no console) can have no valid
+    stdout/stderr: Python then sets them to None and the first write crashes. Point them at
+    the devnull device (stdout is normally a pipe to the shell and stays as it is)."""
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name) is None:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+    for st in (sys.stdout, sys.stderr):          # never die on a non-ASCII log line (cp1252 consoles)
+        try:
+            st.reconfigure(errors="backslashreplace")
+        except Exception:
+            pass
+
+
 def setup_logging():
+    _ensure_std_streams()
     d = data_dir() / "logs"
     d.mkdir(parents=True, exist_ok=True)
     handler = logging.handlers.RotatingFileHandler(d / "backend.log", maxBytes=2_000_000, backupCount=3)

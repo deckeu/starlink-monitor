@@ -138,7 +138,21 @@ impl Backend {
         }
     }
 
-    /// Start one backend process; returns a closure that blocks until it exits.
+    /// Backend stderr: a log file next to backend.log. Inheriting the shell's stderr breaks on
+/// Windows when the app is started from a shortcut/Explorer: a GUI process has no console, so
+/// the backend would get an invalid handle (Python then has sys.stderr = None).
+fn stderr_target() -> Stdio {
+    if let Some(dir) = crate::applog::data_dir().map(|d| d.join("logs")) {
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(f) = std::fs::OpenOptions::new().create(true).write(true).truncate(true)
+            .open(dir.join("backend-stderr.log")) {
+            return Stdio::from(f);
+        }
+    }
+    Stdio::null()
+}
+
+/// Start one backend process; returns a closure that blocks until it exits.
     fn spawn_once(&self) -> std::io::Result<Box<dyn FnMut() -> String>> {
         let mut cmd = backend_command(self.resource_dir.clone());
         crate::applog!("[backend] starting: {:?} (cwd {:?})", cmd.get_program(), cmd.get_current_dir());
@@ -146,7 +160,7 @@ impl Backend {
             .env("STARLINK_MONITOR_PARENT_PID", std::process::id().to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+            .stderr(stderr_target());
         // If this shell dies without a clean exit (crash, SIGKILL, dev-server restart), the kernel
         // terminates the backend too, so no orphaned collectors keep running.
         #[cfg(target_os = "linux")]
