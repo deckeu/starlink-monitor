@@ -27,6 +27,15 @@ for m in Street:213 Dark:261 None:97 Satellite:155; do
 done
 import -window root -crop 560x700+$((px - 20))+0 "$OUT/sky2.png"
 grep -cE '"op": ?"subscribe"' "$OUT/app.log" >/dev/null; grep -E 'sky' "$OUT/app.log" | head -3
+# zoom: wheel up 8 notches over a point NE of the chart centre, then drag-pan, then reset
+cx=$((px + 240)); cy=$((150 + 230))
+xdotool mousemove $((cx + 60)) $((cy - 50)); for _ in $(seq 1 8); do xdotool click 4; sleep 0.05; done; sleep 0.2
+import -window root -crop 560x700+$((px - 20))+0 "$OUT/zoom-scaled.png"; sleep 3
+import -window root -crop 560x700+$((px - 20))+0 "$OUT/zoom-sharp.png"
+xdotool mousedown 1 mousemove_relative --sync -- -80 40 mousemove_relative --sync -- -80 40 mouseup 1; sleep 3
+import -window root -crop 560x700+$((px - 20))+0 "$OUT/zoom-panned.png"
+for _ in $(seq 1 30); do xdotool click 5; sleep 0.02; done; sleep 1      # zoom out past the limit
+import -window root -crop 560x700+$((px - 20))+0 "$OUT/zoom-out-limit.png"
 xdotool mousemove $((px + 105)) 55 click 1; sleep 2.5
 echo "--- back on Overview:"; pidstat_win
 kill -TERM $APP; sleep 3

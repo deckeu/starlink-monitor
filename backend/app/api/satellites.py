@@ -71,13 +71,16 @@ async def map_styles():
 
 @router.get("/api/map/sky")
 async def map_sky(request: Request, style: str = "satellite", size: int = Query(..., ge=64, le=4096),
-                  margin: float = Query(0, ge=0, le=200)):
-    """Map backdrop warped into the sky plot's projection (PNG, transparent outside the horizon)."""
+                  margin: float = Query(0, ge=0, le=200), zoom: float = Query(1.0, ge=1.0, le=64.0),
+                  ox: float = Query(0.0, ge=-4096, le=4096), oy: float = Query(0.0, ge=-4096, le=4096)):
+    """Map backdrop warped into the sky plot's projection (PNG, transparent outside the horizon).
+    zoom/ox/oy = the canvas view (see maps.plot_to_ground)."""
     obs = request.app.state.ctx.observer()
     if obs is None:
         raise HTTPException(409, "observer location not configured")
     if style not in maps.STYLES:
         raise HTTPException(404, f"unknown map style {style!r}")
-    png = await maps.render(data_dir() / "map_cache", style, size, obs["latitude"], obs["longitude"], margin)
+    png = await maps.render(data_dir() / "map_cache", style, size, obs["latitude"], obs["longitude"], margin,
+                            zoom=zoom, ox=ox, oy=oy)
     return Response(png, media_type="image/png", headers={
         "X-Attribution": maps.STYLES[style]["attribution"], "Cache-Control": "no-store"})

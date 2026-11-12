@@ -89,7 +89,8 @@
         <span><i class="cross"></i>dish boresight (observed)</span>
         <span><i class="ring"></i>desired boresight</span>
       </div>
-      {#if mapStyle !== "none" && mapStyles[mapStyle]}<div class="attr">{mapStyles[mapStyle].attribution}</div>{/if}
+      <div class="attr"><span>Scroll to zoom · drag to pan · double-click to reset</span>
+        {#if mapStyle !== "none" && mapStyles[mapStyle]}<span>{mapStyles[mapStyle].attribution}</span>{/if}</div>
     </div>
     <p class="small muted disclaimer">{#if mapStyle !== "none"}Map: the ground below each point of the sky at the
       Starlink shell height ({shellKm} km), so a satellite sits over the place it is flying above (lower satellites
@@ -154,6 +155,6 @@
   .legend i.ring { border: 1px dashed var(--amber); }
   .disclaimer { margin: 6px 2px 10px; }
   .maprow { margin-bottom: 6px; gap: 4px; }
-  .attr { font-size: 9px; color: var(--muted); text-align: right; margin-top: 2px; }
+  .attr { font-size: 9px; color: var(--muted); margin-top: 2px; display: flex; justify-content: space-between; gap: 8px; }
   .maprow button { padding: 2px 8px; font-size: 11px; }
 </style>

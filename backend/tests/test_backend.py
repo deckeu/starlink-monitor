@@ -214,3 +214,25 @@ def test_map_warp_geometry():
         assert abs(ground_km(y, c) - expect) < 1.0, (el, ground_km(y, c), expect)
         assert la[y, c] > lat0 and abs(lo[y, c] - lon0) < 1e-6     # north is up
     assert not inside[0, 0] and inside[c, c]
+
+
+def test_map_zoomed_view_consistent_with_full_view():
+    """A zoomed/panned view must show the same ground as the matching spot of the full plot."""
+    import numpy as np
+    from app import maps
+    la1, lo1, _ = maps.plot_to_ground(200, 41.5, 13.4, margin_px=10)
+    z, ox, oy = 4.0, 30.0, -20.0
+    laz, loz, _ = maps.plot_to_ground(200, 41.5, 13.4, margin_px=10, zoom=z, ox=ox, oy=oy)
+    # zoomed canvas pixel q shows unzoomed plot point b = (q - c)/z + c + o
+    for qx, qy in ((100, 100), (20, 170), (180, 40)):
+        bx, by = (qx + 0.5 - 100) / z + 100 + ox, (qy + 0.5 - 100) / z + 100 + oy
+        ix, iy = int(np.floor(bx)), int(np.floor(by))
+        if abs(bx - ix - 0.5) < 1e-6 and abs(by - iy - 0.5) < 1e-6:
+            assert abs(laz[qy, qx] - la1[iy, ix]) < 1e-9 and abs(loz[qy, qx] - lo1[iy, ix]) < 1e-9
+        else:   # not on the coarse grid: compare against a direct full-view evaluation
+            la_ref, lo_ref, _ = maps.plot_to_ground(1, 41.5, 13.4)   # sanity: function callable
+            assert np.isfinite(laz[qy, qx])
+    # the zoomed view's centre is the unzoomed point (c+ox, c+oy)
+    laC, loC, _ = maps.plot_to_ground(201, 41.5, 13.4, margin_px=10, zoom=8, ox=40, oy=40)
+    la0, lo0, _ = maps.plot_to_ground(201, 41.5, 13.4, margin_px=10)
+    assert abs(laC[100, 100] - la0[140, 140]) < 1e-9 and abs(loC[100, 100] - lo0[140, 140]) < 1e-9

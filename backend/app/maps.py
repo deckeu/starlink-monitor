@@ -17,6 +17,7 @@ import io
 import logging
 import math
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 import httpx
@@ -45,13 +46,19 @@ STYLES = {
 
 
 # ---------------------------------------------------------------- geometry
-def plot_to_ground(size: int, lat0: float, lon0: float, shell_km: float = SHELL_KM, margin_px: float = 0.0):
+def plot_to_ground(size: int, lat0: float, lon0: float, shell_km: float = SHELL_KM, margin_px: float = 0.0,
+                   zoom: float = 1.0, ox: float = 0.0, oy: float = 0.0):
     """For a size x size plot (same layout as the sky canvas): ground lat/lon (deg) per pixel
-    and a mask of pixels inside the horizon circle."""
+    and a mask of pixels inside the horizon circle.
+
+    zoom/ox/oy describe the canvas view: the unzoomed plot point (c + ox, c + oy) is shown at
+    the canvas centre, magnified `zoom` times (ox, oy in unzoomed plot pixels, y down)."""
     c = size / 2
     R = size / 2 - margin_px
     yy, xx = np.mgrid[0:size, 0:size].astype(np.float64) + 0.5
-    dx, dy = xx - c, c - yy                      # east right, north up
+    bx = (xx - c) / zoom + c + ox                # canvas pixel -> unzoomed plot pixel
+    by = (yy - c) / zoom + c + oy
+    dx, dy = bx - c, c - by                      # east right, north up
     r = np.hypot(dx, dy)
     inside = r <= R
     el = np.radians(90.0 * (1 - np.minimum(r, R) / R))
@@ -131,19 +138,46 @@ class TileCache:
 
 
 # ---------------------------------------------------------------- warp
+_VIEW_CACHE: "OrderedDict[str, bytes]" = OrderedDict()     # zoomed views: in memory only
+_VIEW_CACHE_MAX = 24
+_RENDER_LOCK = asyncio.Lock()                                # one warp at a time (tile servers!)
+
+
 async def render(cache_dir: Path, style: str, size: int, lat0: float, lon0: float,
-                 margin_px: float = 0.0, shell_km: float = SHELL_KM) -> bytes:
-    """Warped RGBA PNG (size x size), transparent outside the horizon circle."""
+                 margin_px: float = 0.0, shell_km: float = SHELL_KM,
+                 zoom: float = 1.0, ox: float = 0.0, oy: float = 0.0) -> bytes:
+    """Warped RGBA PNG (size x size) of the given view, transparent outside the horizon circle.
+    The full view (zoom 1) is cached on disk; zoomed views in a small in-memory LRU."""
     if style not in STYLES:
         raise KeyError(style)
-    key = hashlib.sha1(f"{style}|{size}|{lat0:.6f}|{lon0:.6f}|{margin_px:.2f}|{shell_km}|v1".encode()).hexdigest()[:16]
+    full = zoom <= 1.0001
+    if full:
+        zoom, ox, oy = 1.0, 0.0, 0.0
+    key = hashlib.sha1(f"{style}|{size}|{lat0:.6f}|{lon0:.6f}|{margin_px:.2f}|{shell_km}|"
+                       f"{zoom:.4f}|{ox:.2f}|{oy:.2f}|v2".encode()).hexdigest()[:16]
     out_path = cache_dir / "warped" / f"{style}-{size}-{key}.png"
-    if out_path.exists() and time.time() - out_path.stat().st_mtime < TILE_MAX_AGE:
+    if full and out_path.exists() and time.time() - out_path.stat().st_mtime < TILE_MAX_AGE:
         return out_path.read_bytes()
+    if not full and key in _VIEW_CACHE:
+        _VIEW_CACHE.move_to_end(key)
+        return _VIEW_CACHE[key]
+    async with _RENDER_LOCK:
+        png = await _render(cache_dir, style, size, lat0, lon0, margin_px, shell_km, zoom, ox, oy)
+    if full:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(png)
+    else:
+        _VIEW_CACHE[key] = png
+        while len(_VIEW_CACHE) > _VIEW_CACHE_MAX:
+            _VIEW_CACHE.popitem(last=False)
+    return png
 
+
+async def _render(cache_dir, style, size, lat0, lon0, margin_px, shell_km, zoom, ox, oy) -> bytes:
     ss = 2                                              # 2x supersampling, then downscale
     S = size * ss
-    lat, lon, inside = await asyncio.to_thread(plot_to_ground, S, lat0, lon0, shell_km, margin_px * ss)
+    lat, lon, inside = await asyncio.to_thread(plot_to_ground, S, lat0, lon0, shell_km, margin_px * ss,
+                                               zoom, ox * ss, oy * ss)
     zoom = await asyncio.to_thread(needed_zoom, lat, lon, STYLES[style]["max_zoom"])
 
     # which tiles are needed, per zoom level
@@ -181,7 +215,4 @@ async def render(cache_dir: Path, style: str, size: int, lat0: float, lon0: floa
         im.save(buf, "PNG", optimize=True)
         return buf.getvalue()
 
-    png = await asyncio.to_thread(compose)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(png)
-    return png
+    return await asyncio.to_thread(compose)
