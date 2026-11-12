@@ -13,7 +13,7 @@ import asyncio
 import time
 from typing import Any
 
-OPTIONAL_TOPICS = {"sky"}           # high-rate feeds, only while a screen needs them
+OPTIONAL_TOPICS = {"sky", "calib"}           # high-rate feeds, only while a screen needs them
 
 
 class Client:

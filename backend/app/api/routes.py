@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import ValidationError
 
 from ..config import VERSION, Settings, data_dir, save_user_settings, user_config_file
-from . import events, satellites, telemetry
+from . import alignment, events, satellites, telemetry
 from .auth import require_token
 
 router = APIRouter()
@@ -91,7 +91,7 @@ def _diff(a: dict, b: dict, prefix="") -> list[str]:
 
 def build_router() -> APIRouter:
     protected = APIRouter(dependencies=[Depends(require_token)])
-    for r in (router, telemetry.router, satellites.router, events.router):
+    for r in (router, telemetry.router, satellites.router, events.router, alignment.router):
         protected.include_router(r)
     top = APIRouter()
     top.include_router(protected)

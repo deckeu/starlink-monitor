@@ -35,6 +35,11 @@ unavailable** with its source. Built to `Starlink_Monitor_Project_Specification_
   Retention: detailed samples for `retention_days`, then hourly avg/min/max rollups
   (`metric_rollups`) for `rollup_retention_days`. Optional scheduled throughput test.
   Verified by `scripts/test-lifecycle-headless.sh`.
+- **Since 0.1.1 (unreleased)**: firmware-update notifications (pending + reboot time,
+  reminder before the reboot, updated / restarted / failed; Linux desktop, Windows toast,
+  optional ntfy phone push; Settings → Notifications) and an **Alignment** tab: horizontal /
+  vertical aim vs desired + mount tilt history (0.5 s samples, thinned with age) and a live
+  calibration view (8 ms pipelined polling, golden optimal band), ported from StarlinkUpdateWatch.
 - **M6 packaging** – Linux done: `scripts/build-linux.sh` → PyInstaller onedir backend
   (bundled as a resource) + .deb / .rpm / .AppImage, validated in a clean Fedora container.
   Windows: `scripts/build-windows.ps1` (build on Windows) or the manual GitHub Actions

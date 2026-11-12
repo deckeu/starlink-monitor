@@ -50,6 +50,20 @@ throughput_upload_mb = 10
 enabled = true
 refresh_interval_minutes = 15
 
+[notifications]
+enabled = true                    # firmware update: pending, reminder, updated / restarted / failed
+desktop = true
+reboot_reminder_hours = 3         # persistent reminder this long before the update reboot
+ntfy_server = "https://ntfy.sh"   # optional phone push: set ntfy_topic to enable
+ntfy_topic = ""
+
+[alignment]
+enabled = true                    # dish aim history (the dish keeps none itself)
+sample_interval_seconds = 0.5
+full_resolution_hours = 3         # older: 15 s averages
+medium_resolution_hours = 48      # older: 5 min averages (kept for retention_days)
+optimal_band_deg = 1.0            # live calibration: "optimal" band around the target
+
 [database]
 retention_days = 30               # detailed samples; older ones are aggregated per hour first
 rollup_retention_days = 365       # hourly aggregates

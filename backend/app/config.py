@@ -105,6 +105,22 @@ class WeatherCfg(BaseModel):
     refresh_interval_minutes: float = Field(15, ge=5, le=1440)
 
 
+class NotificationsCfg(BaseModel):
+    enabled: bool = True                     # firmware-update notifications
+    desktop: bool = True                     # Linux desktop notification / Windows toast
+    reboot_reminder_hours: float = Field(3, ge=0.25, le=48)
+    ntfy_server: str = "https://ntfy.sh"     # optional phone push (off while topic is empty)
+    ntfy_topic: str = ""
+
+
+class AlignmentCfg(BaseModel):
+    enabled: bool = True                     # alignment history sampling
+    sample_interval_seconds: float = Field(0.5, ge=0.1, le=300)
+    full_resolution_hours: float = Field(3, ge=0.5, le=48)     # then 15 s averages
+    medium_resolution_hours: float = Field(48, ge=1, le=720)   # then 5 min averages
+    optimal_band_deg: float = Field(1.0, ge=0.1, le=10)        # calibration "optimal" band
+
+
 class DatabaseCfg(BaseModel):
     retention_days: int = Field(30, ge=1, le=3650)            # detailed samples
     rollup_retention_days: int = Field(365, ge=1, le=36500)   # hourly aggregates of older data
@@ -118,6 +134,8 @@ class Settings(BaseModel):
     network: NetworkCfg = NetworkCfg()
     weather: WeatherCfg = WeatherCfg()
     database: DatabaseCfg = DatabaseCfg()
+    notifications: NotificationsCfg = NotificationsCfg()
+    alignment: AlignmentCfg = AlignmentCfg()
 
 
 # ---------------------------------------------------------------- load / save

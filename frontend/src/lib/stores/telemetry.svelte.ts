@@ -16,6 +16,9 @@ class Telemetry {
   /** latest 1 Hz sky feed (opt-in); NOT reactive on purpose - read every frame by the sky view */
   sky: any = null;
   skyListeners = new Set<(sky: any) => void>();
+  alignment = $state<any>(null);
+  /** live calibration batches (opt-in "calib", ~20 packets/s); listeners, not reactive state */
+  calibListeners = new Set<(c: any) => void>();
   private conn: { stop: () => void; send: (m: object) => void } | null = null;
   private topics = new Map<string, number>();     // opt-in topic -> number of screens using it
 
@@ -48,6 +51,8 @@ class Telemetry {
       case "health": this.health = m.data; break;
       case "event": this.events = [m.data, ...this.events].slice(0, 200); break;
       case "sky": this.sky = m.data; for (const f of this.skyListeners) f(m.data); break;
+      case "alignment": this.alignment = m.data; break;
+      case "calib": for (const f of this.calibListeners) f(m.data); break;
     }
   }
 

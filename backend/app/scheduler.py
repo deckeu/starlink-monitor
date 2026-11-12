@@ -14,6 +14,7 @@ from typing import Any, Optional
 
 import numpy as np
 
+from .collectors.alignment import AlignmentCollector, CalibrationFeed
 from .collectors.base import Collector
 from .collectors.network import NetworkCollector
 from .collectors.starlink import StarlinkCollector
@@ -24,6 +25,7 @@ from .database.database import Database
 from .database.repository import Repository
 from .hub import Hub
 from .metrics import Metric
+from .notify import Notifier, UpdateWatcher
 from .satellites import celestrak, visibility
 from .satellites.propagation import Constellation
 
@@ -40,6 +42,18 @@ class Context:
         self.dish_location: Optional[dict] = None
         self.collectors: dict[str, Collector] = {}
         self.started = time.time()
+        self.notifier = Notifier(lambda: self.settings.notifications, self._notified)
+        self.updates = UpdateWatcher(data_dir() / "update_notifications.json",
+                                     lambda title, body, persistent, kind: self.notifier.send(title, body, persistent, kind),
+                                     lambda: self.settings.notifications.reboot_reminder_hours)
+
+    def _notified(self, rec: dict):
+        """Called from the notifier thread: record the notification as an event."""
+        sev = "warning" if rec["persistent"] else "info"
+        loop = getattr(self, "loop", None)
+        if loop is not None:
+            loop.call_soon_threadsafe(self.event, "notifications", "notification", sev,
+                                      f"{rec['title']} - {rec['body']}", {"kind": rec["kind"], "channels": rec["channels"]})
 
     # ---------------------------------------------------------- events
     def event(self, source: str, kind: str, severity: str, message: str, data: Optional[dict] = None):
@@ -300,12 +314,16 @@ class RetentionCollector(Collector):
     name = "retention"
 
     def interval(self):
-        return 3600
+        return 900                    # also thins the alignment history
 
     async def collect(self):
         db = self.ctx.settings.database
         now = time.time()
         self.ctx.repo.purge_older_than(now - db.retention_days * 86400, now - db.rollup_retention_days * 86400)
+        al = self.ctx.settings.alignment
+        self.ctx.repo.compact_alignment(now, [(now - al.medium_resolution_hours * 3600, 300),
+                                              (now - al.full_resolution_hours * 3600, 15)],
+                                        now - db.retention_days * 86400)
 
 
 # ---------------------------------------------------------------- lifecycle
@@ -314,11 +332,13 @@ class Scheduler:
         self.ctx = ctx
         self.tasks: list[asyncio.Task] = []
         el = ElementsCollector(ctx)
-        cols = [StarlinkCollector(ctx), el, PositionsCollector(ctx, el), SkyCollector(ctx, el),
+        cols = [StarlinkCollector(ctx), AlignmentCollector(ctx), CalibrationFeed(ctx), el,
+                PositionsCollector(ctx, el), SkyCollector(ctx, el),
                 NetworkCollector(ctx), ThroughputCollector(ctx), WeatherCollector(ctx), RetentionCollector(ctx)]
         ctx.collectors = {c.name: c for c in cols}
 
     async def start(self):
+        self.ctx.loop = asyncio.get_running_loop()
         await self.ctx.collectors["celestrak"].load_cached()
         self.ctx.repo.save_settings_snapshot(json.dumps(self.ctx.settings.model_dump()))
         for c in self.ctx.collectors.values():

@@ -63,6 +63,11 @@
     <MetricTile label="Self test" m={d("hardware_self_test")} />
     <MetricTile label="Service" m={d("disablement_code")} />
     <MetricTile label="Update state" m={d("software_update_state")} />
+    {#if d("software_update.reboot_at")?.value}
+      {@const r = d("software_update.reboot_at")!}
+      <MetricTile label={r.quality === "observed" ? "Update reboot (scheduled)" : "Update reboot (predicted)"}
+                  m={{ ...r, value: new Date(Number(r.value) * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }), unit: null }} />
+    {/if}
   </div>
   <div class="card small" style:margin-top="8px">
     <b>Alerts:</b> {#if alerts.length}<span style:color="var(--amber)">{alerts.join(", ")}</span>{:else}<span class="muted">none</span>{/if}

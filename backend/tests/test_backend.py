@@ -318,3 +318,83 @@ def test_track_endpoint_matches_skyfield(tmp_path, monkeypatch):
         assert h["satellites"] == [] and h["range"]["instants"] == 0
         assert c.get("/api/map/tile/nope/1/0/0", headers=H).status_code == 404
         assert c.get("/api/map/tile/street/2/9/0", headers=H).status_code == 404     # x out of range
+
+
+# ---------------------------------------------------------------- update notifications
+def _status(ver="2026.10.09.a", uptime=1000, state="NO_UPDATE", sched=None, secs=-1, hour=3, offset=3600):
+    d = {"device_info": {"software_version": ver, "utc_offset_s": offset}, "device_state": {"uptime_s": str(uptime)},
+         "software_update_state": state, "seconds_until_swupdate_reboot_possible": secs,
+         "config": {"swupdate_reboot_hour": hour}, "software_update_stats": {"software_update_state": state}}
+    if sched:
+        d["software_update_stats"]["reboot_scheduled_utc_time"] = str(int(sched))
+    return d
+
+
+def test_update_watcher_episode(tmp_path):
+    from app.notify import UpdateWatcher
+    sent = []
+    send = lambda t, b, p, k: sent.append((k, p, t, b))      # noqa: E731
+    f = tmp_path / "n.json"
+    now = 1_800_000_000.0
+    w = UpdateWatcher(f, send, lambda: 3)
+    w.check(_status(), now)
+    assert sent == []                                        # nothing pending
+    sched = now + 10 * 3600
+    o = w.check(_status(state="REBOOT_REQUIRED", sched=sched, uptime=1005), now + 5)
+    assert [s[0] for s in sent] == ["pending"] and o["reboot_at"] == sched and o["reboot_source"] == "scheduled"
+    assert "restart at" in sent[0][3]
+    w.check(_status(state="REBOOT_REQUIRED", sched=sched, uptime=1010), now + 10)
+    assert len(sent) == 1                                    # no repeat
+    # app restarts: state is persisted, still no repeat
+    w = UpdateWatcher(f, send, lambda: 3)
+    w.check(_status(state="REBOOT_REQUIRED", sched=sched, uptime=1015), now + 15)
+    assert len(sent) == 1
+    # 3 h before: persistent reminder, once
+    w.check(_status(state="REBOOT_REQUIRED", sched=sched, uptime=1020), sched - 2.9 * 3600)
+    w.check(_status(state="REBOOT_REQUIRED", sched=sched, uptime=1025), sched - 2.8 * 3600)
+    assert [s[0] for s in sent] == ["pending", "reminder"] and sent[1][1] is True
+    # dish reboots onto new firmware
+    w.check(_status(ver="2026.11.01.b", uptime=60), sched + 600)
+    assert sent[-1][0] == "updated" and "2026.10.09.a" in sent[-1][3] and "2026.11.01.b" in sent[-1][3]
+    w.check(_status(ver="2026.11.01.b", uptime=70), sched + 610)
+    assert len(sent) == 3
+
+
+def test_update_watcher_predicted_time_and_restart(tmp_path):
+    import datetime as dt
+    from app.notify import UpdateWatcher, reboot_time
+    # no scheduled time: first 03:00 dish-local (UTC+1) after the earliest possible reboot
+    now = dt.datetime(2026, 11, 12, 12, 0, tzinfo=dt.timezone.utc).timestamp()
+    at, how = reboot_time(_status(state="REBOOT_REQUIRED", secs=600, hour=3, offset=3600), now)
+    assert how == "predicted"
+    assert dt.datetime.fromtimestamp(at, dt.timezone.utc) == dt.datetime(2026, 11, 13, 2, 0, tzinfo=dt.timezone.utc)
+    assert reboot_time(_status(state="NO_UPDATE"), now) == (None, "")
+    sent = []
+    w = UpdateWatcher(tmp_path / "n.json", lambda t, b, p, k: sent.append(k), lambda: 3)
+    w.check(_status(state="REBOOT_REQUIRED", secs=600, uptime=5000), now)
+    w.check(_status(state="REBOOT_REQUIRED", secs=600, uptime=40), now + 3600)   # rebooted, same version
+    assert sent == ["pending", "restarted"]
+    w.check(_status(state="FAULTED", uptime=100), now + 4000)
+    w.check(_status(state="FAULTED", uptime=110), now + 4010)
+    assert sent.count("failed") == 1
+
+
+# ---------------------------------------------------------------- alignment history
+@pytest.mark.asyncio
+async def test_alignment_compaction_and_history(tmp_path):
+    from app.database.database import Database
+    from app.database.repository import Repository
+    db = Database(tmp_path / "a.db"); await db.start(); repo = Repository(db)
+    now = 1_800_000_000.0
+    rows = [(now - 4 * 3600 + i * 0.5, 26.0 + (i % 2), 73.0, 25.0, 67.0, 17.0, 0.4) for i in range(120)]  # 60 s, 4 h ago
+    rows += [(now - 60 + i * 0.5, 30.0, 70.0, 25.0, 67.0, 17.0, 0.4) for i in range(100)]                # last minute
+    repo.add_alignment(rows, res=0.5)
+    repo.compact_alignment(now, [(now - 48 * 3600, 300), (now - 3 * 3600, 15)], now - 30 * 86400)
+    await db.close(); db = Database(tmp_path / "a.db"); await db.start(); repo = Repository(db)
+    assert (await repo.counts())["alignment_samples"] == 4 + 100        # 60 s of old data -> four 15 s rows
+    h = await repo.alignment_history(now - 5 * 3600, now, max_points=5000)
+    old = [r for r in h["rows"] if r[0] < now - 3600]
+    assert len(old) == 4 and all(abs(r[1] - 26.5) < 1e-6 and r[7] == 1 and r[8] == 15 for r in old), old
+    h2 = await repo.alignment_history(now - 60, now, max_points=10)
+    assert len(h2["rows"]) <= 11 and abs(h2["rows"][0][1] - 30.0) < 1e-9
+    await db.close()

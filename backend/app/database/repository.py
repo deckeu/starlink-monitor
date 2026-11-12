@@ -9,7 +9,7 @@ from sqlalchemy import Integer, delete, func, select
 
 from ..metrics import Metric
 from .database import Database
-from .models import (DishEvent, DishMetric, MetricRollup, NetworkMetric, SatelliteElement,
+from .models import (AlignmentSample, DishEvent, DishMetric, MetricRollup, NetworkMetric, SatelliteElement,
                      SatellitePosition, SettingRow, WeatherMetric)
 
 METRIC_TABLES = {"dish": DishMetric, "network": NetworkMetric, "weather": WeatherMetric}
@@ -61,6 +61,55 @@ class Repository:
             async def w(s):
                 s.add_all(objs)
             self.db.write(w)
+
+    def add_alignment(self, rows: list[tuple], res: float) -> None:
+        objs = [AlignmentSample(ts=r[0], res=res, azimuth=r[1], elevation=r[2], desired_azimuth=r[3],
+                                desired_elevation=r[4], tilt=r[5], uncertainty=r[6]) for r in rows]
+        if objs:
+            async def w(s):
+                s.add_all(objs)
+            self.db.write(w)
+
+    def compact_alignment(self, now: float, tiers: list[tuple[float, float]], cutoff_ts: float) -> None:
+        """Average old samples into coarser buckets. tiers = [(older_than_ts, bucket_s), ...],
+        coarsest first; rows already at that resolution are left alone."""
+        cols = (AlignmentSample.azimuth, AlignmentSample.elevation, AlignmentSample.desired_azimuth,
+                AlignmentSample.desired_elevation, AlignmentSample.tilt, AlignmentSample.uncertainty)
+
+        async def w(s):
+            await s.execute(delete(AlignmentSample).where(AlignmentSample.ts < cutoff_ts))
+            for older_than, bucket in tiers:
+                b = func.cast(AlignmentSample.ts / bucket, Integer)
+                start = (older_than // bucket) * bucket        # whole buckets only
+                cond = (AlignmentSample.ts < start, AlignmentSample.res < bucket)
+                q = select(b.label("b"), *[func.avg(c) for c in cols]).where(*cond).group_by("b")
+                rows = (await s.execute(q)).all()
+                if not rows:
+                    continue
+                await s.execute(delete(AlignmentSample).where(*cond))
+                s.add_all([AlignmentSample(ts=r[0] * bucket + bucket / 2, res=bucket, azimuth=r[1], elevation=r[2],
+                                           desired_azimuth=r[3], desired_elevation=r[4], tilt=r[5],
+                                           uncertainty=r[6]) for r in rows])
+        self.db.write(w)
+
+    async def alignment_history(self, since: float, until: float, max_points: int = 600) -> dict:
+        """Averaged into at most max_points buckets (never finer than the stored data)."""
+        span = max(until - since, 1.0)
+        bucket = span / max_points
+        b = func.cast((AlignmentSample.ts - since) / bucket, Integer)
+        q = (select(b.label("b"), func.avg(AlignmentSample.ts), func.avg(AlignmentSample.azimuth),
+                    func.avg(AlignmentSample.elevation), func.avg(AlignmentSample.desired_azimuth),
+                    func.avg(AlignmentSample.desired_elevation), func.avg(AlignmentSample.tilt),
+                    func.avg(AlignmentSample.uncertainty), func.count(), func.max(AlignmentSample.res))
+             .where(AlignmentSample.ts >= since, AlignmentSample.ts <= until).group_by("b").order_by("b"))
+        async with self.db.session() as s:
+            rows = (await s.execute(q)).all()
+            first = (await s.execute(select(func.min(AlignmentSample.ts)))).scalar_one()
+        return {"since": since, "until": until, "first": first, "bucket_s": bucket,
+                "fields": ["ts", "azimuth", "elevation", "desired_azimuth", "desired_elevation", "tilt",
+                           "uncertainty", "n", "res"],
+                "rows": [[round(r[1], 3)] + [round(v, 4) if v is not None else None for v in r[2:8]]
+                         + [r[8], r[9]] for r in rows]}
 
     def save_settings_snapshot(self, settings_json: str) -> None:
         async def w(s):
@@ -160,6 +209,7 @@ class Repository:
             for name, model in (("dish_metrics", DishMetric), ("network_metrics", NetworkMetric),
                                 ("weather_metrics", WeatherMetric), ("dish_events", DishEvent),
                                 ("satellite_elements", SatelliteElement),
-                                ("satellite_positions", SatellitePosition), ("metric_rollups", MetricRollup)):
+                                ("satellite_positions", SatellitePosition), ("metric_rollups", MetricRollup),
+                                ("alignment_samples", AlignmentSample)):
                 out[name] = (await s.execute(select(func.count()).select_from(model))).scalar_one()
         return out

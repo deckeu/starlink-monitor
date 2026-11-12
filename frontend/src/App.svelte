@@ -5,11 +5,12 @@
   import { telemetry as t } from "./lib/stores/telemetry.svelte";
   import Dashboard from "./routes/Dashboard.svelte";
   import Satellites from "./routes/Satellites.svelte";
+  import Alignment from "./routes/Alignment.svelte";
   import Network from "./routes/Network.svelte";
   import History from "./routes/History.svelte";
   import Settings from "./routes/Settings.svelte";
 
-  const pages = { Overview: Dashboard, Satellites, Network, History, Settings } as const;
+  const pages = { Overview: Dashboard, Satellites, Alignment, Network, History, Settings } as const;
   type Page = keyof typeof pages;
   let page = $state<Page>((localStorage.getItem("page") as Page) || "Overview");
   $effect(() => { localStorage.setItem("page", page); });

@@ -73,6 +73,21 @@ class SatellitePosition(Base):
     quality: Mapped[str] = mapped_column(String(12), default="calculated")
 
 
+class AlignmentSample(Base):
+    """Dish aim samples (observed, get_status). `res` = seconds one row represents: the raw
+    sample interval, or 15 / 300 after the retention job averaged older rows."""
+    __tablename__ = "alignment_samples"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ts: Mapped[float] = mapped_column(Float, index=True)
+    res: Mapped[float] = mapped_column(Float)
+    azimuth: Mapped[float] = mapped_column(Float)
+    elevation: Mapped[float] = mapped_column(Float)
+    desired_azimuth: Mapped[float | None] = mapped_column(Float, nullable=True)
+    desired_elevation: Mapped[float | None] = mapped_column(Float, nullable=True)
+    tilt: Mapped[float | None] = mapped_column(Float, nullable=True)
+    uncertainty: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
 class MetricRollup(Base):
     """Hourly aggregate of detailed samples older than the retention window (spec 6:
     aggregate older data before deletion). Keeps the original source/unit/quality."""

@@ -19,6 +19,12 @@
     s = structuredClone(r.settings); loc = r.location; dishLoc = r.dish_location; file = r.config_file;
     health = await api("/health");
   }
+  let testMsg = $state("");
+  async function testNotification() {
+    testMsg = "";
+    try { const r = await api("/api/notifications/test", { method: "POST" }); testMsg = `Sent (${r.channels}).`; }
+    catch (e: any) { testMsg = `Failed: ${e.message}`; }
+  }
   let autostart = $state<boolean | null>(null);
   let autoErr = $state("");
   onMount(() => { load(); if (isTauri()) autoIs().then((v) => (autostart = v)).catch((e) => (autoErr = String(e))); });
@@ -43,6 +49,9 @@
                                   ["throughput interval", s.network.throughput_interval_hours, 1, 168],
                                   ["download size", s.network.throughput_download_mb, 1, 500],
                                   ["upload size", s.network.throughput_upload_mb, 0, 200],
+                                  ["reminder", s.notifications.reboot_reminder_hours, 0.25, 48],
+                                  ["alignment interval", s.alignment.sample_interval_seconds, 0.1, 300],
+                                  ["optimal band", s.alignment.optimal_band_deg, 0.1, 10],
                                   ["elevation", s.satellite.minimum_elevation_degrees, 0, 89]] as [string, any, number, number][])
       if (isNaN(Number(v)) || Number(v) < lo || Number(v) > hi) e[k] = `must be between ${lo} and ${hi}`;
     errors = e;
@@ -131,6 +140,28 @@
   <p class="small muted">Downloads/uploads that amount of data via Cloudflare's speed-test endpoints and records the
     achieved rate (observed, end-to-end from this computer). Each run uses real data on your Starlink plan.</p>
 
+  <h2>Notifications (firmware updates)</h2>
+  <div class="card grid3">
+    <label class="check"><input type="checkbox" bind:checked={s.notifications.enabled} /> enabled</label>
+    <label class="check"><input type="checkbox" bind:checked={s.notifications.desktop} /> desktop</label>
+    <label>Reminder before reboot (h)<input type="number" step="0.5" bind:value={s.notifications.reboot_reminder_hours} /></label>
+    <label>ntfy server<input bind:value={s.notifications.ntfy_server} /></label>
+    <label>ntfy topic (phone push)<input bind:value={s.notifications.ntfy_topic} placeholder="off" /></label>
+    <span></span>
+  </div>
+  <p class="small muted">Notifies when the dish has an update pending (with the reboot time), again before the reboot
+    (stays on screen until dismissed), and afterwards: updated / restarted / failed. Phone push: install the ntfy app,
+    subscribe to a hard-to-guess topic name and enter it here.</p>
+  <div class="row"><button onclick={testNotification}>Send test notification</button>
+    <span class="small muted">{testMsg}</span></div>
+
+  <h2>Alignment</h2>
+  <div class="card grid3">
+    <label class="check"><input type="checkbox" bind:checked={s.alignment.enabled} /> record history</label>
+    <label>Sample every (s)<input type="number" step="0.1" bind:value={s.alignment.sample_interval_seconds} /></label>
+    <label>Optimal band ±°<input type="number" step="0.1" bind:value={s.alignment.optimal_band_deg} /></label>
+  </div>
+
   {#if isTauri()}
   <h2>Startup</h2>
   <div class="card">
@@ -139,7 +170,7 @@
     {#if autoErr}<div class="err">{autoErr}</div>{/if}
   </div>
   {/if}
-  {#each ["elevation", "network", "weather", "retention", "aggregates", "throughput interval", "download size", "upload size"] as k}{#if errors[k]}<div class="err">{k}: {errors[k]}</div>{/if}{/each}
+  {#each ["elevation", "network", "weather", "retention", "aggregates", "throughput interval", "download size", "upload size", "reminder", "alignment interval", "optimal band"] as k}{#if errors[k]}<div class="err">{k}: {errors[k]}</div>{/if}{/each}
   {#if errors.server}<div class="err">{errors.server}</div>{/if}
 
   <div class="row" style:margin-top="10px">

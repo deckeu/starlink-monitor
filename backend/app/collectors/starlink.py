@@ -146,6 +146,21 @@ class StatusAdapter:
         if "seconds_until_swupdate_reboot_possible" in d:
             out.append(M("software_update.seconds_until_reboot_possible",
                          int(d["seconds_until_swupdate_reboot_possible"]), "s"))
+        sus = d.get("software_update_stats") or {}
+        try:
+            sched = float(sus.get("reboot_scheduled_utc_time") or 0)
+        except (TypeError, ValueError):
+            sched = 0
+        if sched > 0:
+            out.append(M("software_update.reboot_scheduled", sched, "unix"))
+        if "software_update_progress" in sus:
+            out.append(M("software_update.progress", round(float(sus["software_update_progress"]) * 100, 1), "%"))
+        al = d.get("alignment_stats") or {}
+        for key, name, unit in (("tilt_angle_deg", "alignment.tilt_angle", "deg"),
+                                ("attitude_uncertainty_deg", "alignment.attitude_uncertainty", "deg"),
+                                ("attitude_estimation_state", "alignment.attitude_estimation_state", None)):
+            if key in al:
+                out.append(M(name, al[key] if unit is None else float(al[key]), unit))
         cfg = d.get("config") or {}
         if "swupdate_reboot_hour" in cfg:
             out.append(M("software_update.reboot_hour_local", int(cfg["swupdate_reboot_hour"]), "h"))
@@ -195,6 +210,16 @@ class StarlinkCollector(Collector):
                 st = await self.status.call(self.target(), cfg.timeout_seconds)
                 self.raw["status"] = {"ts": ts, "response": st}
                 metrics += self.status.normalize(st, ts)
+                try:
+                    outlook = self.ctx.updates.check(st, ts)
+                    if outlook and outlook.get("reboot_at"):
+                        q = "observed" if outlook["reboot_source"] == "scheduled" else "predicted"
+                        metrics.append(Metric("software_update.reboot_at", outlook["reboot_at"], "unix",
+                                              SRC_STATUS if q == "observed" else "calculated from dish reboot hour",
+                                              q, ts))
+                except Exception as e:  # noqa: BLE001 - notifications never break polling
+                    import logging
+                    logging.getLogger("notify").warning("update watcher failed: %s", e)
                 self.status_health.update(status="ok", last_error=None, last_success=ts)
             except Exception as e:  # independent adapter: never fails the diagnostics poll
                 if self.status_health["status"] != "failing":
