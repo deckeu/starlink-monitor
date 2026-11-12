@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, normalizePath } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { fileURLToPath } from "node:url";
 import { viteStaticCopy } from "vite-plugin-static-copy";
@@ -14,7 +14,8 @@ export default defineConfig({
     svelte(),
     viteStaticCopy({
       targets: ["Workers", "ThirdParty", "Assets", "Widgets"].map((d) => ({
-        src: fileURLToPath(new URL(`../${cesium}/${d}`, import.meta.url)), dest: "cesium",
+        // forward slashes: the copy plugin's glob matcher finds nothing with Windows backslashes
+        src: normalizePath(fileURLToPath(new URL(`../${cesium}/${d}`, import.meta.url))), dest: "cesium",
         rename: { stripBase: 4 },                     // drop node_modules/cesium/Build/Cesium/
       })),
     }),
