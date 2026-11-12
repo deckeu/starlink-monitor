@@ -398,3 +398,29 @@ async def test_alignment_compaction_and_history(tmp_path):
     h2 = await repo.alignment_history(now - 60, now, max_points=10)
     assert len(h2["rows"]) <= 11 and abs(h2["rows"][0][1] - 30.0) < 1e-9
     await db.close()
+
+
+def test_update_pending_endpoint_and_sticky_sound(tmp_path, monkeypatch):
+    monkeypatch.setenv("STARLINK_MONITOR_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("STARLINK_MONITOR_CONFIG", str(tmp_path / "config.toml"))
+    import time as _t
+    from fastapi.testclient import TestClient
+    from app import notify
+    from app.main import create_app
+    calls = []
+    monkeypatch.setattr(notify, "desktop", lambda t, b, sticky, sound: calls.append((sticky, sound)))
+    with TestClient(create_app("tok")) as c:
+        H = {"Authorization": "Bearer tok"}
+        assert c.get("/api/update/pending", headers=H).json() == {"known": False, "pending": False}
+        ctx = c.app.state.ctx
+        ctx.state["update"] = {"state": "REBOOT_REQUIRED", "reboot_at": _t.time() + 3600, "reboot_source": "scheduled"}
+        r = c.get("/api/update/pending", headers=H).json()
+        assert r["pending"] and r["label"].startswith("Update pending - reboot at")
+        ctx.state["update"] = {"state": "NO_UPDATE", "reboot_at": None}
+        assert c.get("/api/update/pending", headers=H).json()["pending"] is False
+        ctx.notifier.send("t", "b", persistent=False, kind="pending")     # require_click + sound default on
+        for _ in range(50):
+            if calls:
+                break
+            _t.sleep(0.05)
+        assert calls == [(True, True)]

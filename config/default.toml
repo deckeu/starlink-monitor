@@ -53,7 +53,9 @@ refresh_interval_minutes = 15
 [notifications]
 enabled = true                    # firmware update: pending, reminder, updated / restarted / failed
 desktop = true
-reboot_reminder_hours = 3         # persistent reminder this long before the update reboot
+reboot_reminder_hours = 3         # reminder this long before the update reboot
+sound = true                      # notification sound
+require_click = true              # notifications stay on screen until clicked/dismissed
 ntfy_server = "https://ntfy.sh"   # optional phone push: set ntfy_topic to enable
 ntfy_topic = ""
 

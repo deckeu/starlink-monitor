@@ -109,6 +109,8 @@ class NotificationsCfg(BaseModel):
     enabled: bool = True                     # firmware-update notifications
     desktop: bool = True                     # Linux desktop notification / Windows toast
     reboot_reminder_hours: float = Field(3, ge=0.25, le=48)
+    sound: bool = True                       # play a sound with each notification
+    require_click: bool = True               # notifications stay until dismissed
     ntfy_server: str = "https://ntfy.sh"     # optional phone push (off while topic is empty)
     ntfy_topic: str = ""
 

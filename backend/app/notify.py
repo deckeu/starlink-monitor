@@ -13,6 +13,10 @@ otherwise predicted like the old app - the first occurrence of the configured re
 
 Dispatch: Linux desktop notification (notify-send, else gdbus), Windows toast (PowerShell
 WinRT, like the old app), optional ntfy push. Every notification is also stored as an event.
+With require_click (default) desktop notifications never time out (Linux: critical urgency +
+no expiry; Windows: "reminder" toast with an OK button). With sound (default) a sound plays:
+Linux via the freedesktop sound theme (canberra-gtk-play, else pw-play/paplay), Windows via
+the toast's own audio.
 """
 from __future__ import annotations
 
@@ -173,7 +177,8 @@ class Notifier:
 
         def run():
             if cfg.desktop:
-                rec["channels"]["desktop"] = _try(lambda: desktop(title, body, persistent))
+                sticky = persistent or cfg.require_click
+                rec["channels"]["desktop"] = _try(lambda: desktop(title, body, sticky, cfg.sound))
             if cfg.ntfy_topic:
                 rec["channels"]["ntfy"] = _try(lambda: ntfy(cfg.ntfy_server, cfg.ntfy_topic, title, body, persistent))
             log.info("NOTIFY %s | %s | %s", title, body, rec["channels"])
@@ -191,15 +196,39 @@ def _try(fn) -> str:
         return f"failed: {type(e).__name__}: {e}"[:200]
 
 
-def desktop(title: str, body: str, persistent: bool) -> None:
+SOUND = "dialog-warning"                      # freedesktop sound theme name
+SOUND_FILES = ["/usr/share/sounds/freedesktop/stereo/dialog-warning.oga",
+               "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"]
+
+
+def play_sound() -> None:
+    """Linux: play the notification sound ourselves (Plasma ignores sound hints from
+    non-KDE apps). libcanberra honours the user's sound theme and mute setting."""
+    cg = shutil.which("canberra-gtk-play")
+    if cg and subprocess.run([cg, "-i", SOUND, "-d", "Starlink Monitor"], capture_output=True,
+                             timeout=15).returncode == 0:
+        return
+    f = next((x for x in SOUND_FILES if Path(x).exists()), None)
+    for player in ("pw-play", "paplay"):
+        exe = shutil.which(player)
+        if exe and f and subprocess.run([exe, f], capture_output=True, timeout=15).returncode == 0:
+            return
+    raise RuntimeError("no sound player (canberra-gtk-play / pw-play / paplay) or sound file")
+
+
+def desktop(title: str, body: str, persistent: bool, sound: bool = True) -> None:
     if sys.platform == "win32":
-        return _toast(title, body, persistent)
+        return _toast(title, body, persistent, sound)
+    if sound:
+        threading.Thread(target=lambda: _try(play_sound), name="notify-sound", daemon=True).start()
     icon = str(ICON) if ICON.exists() else "network-wireless"
     ns = shutil.which("notify-send")
     if ns:
-        r = subprocess.run([ns, "--app-name=Starlink Monitor", f"--icon={icon}",
-                            f"--urgency={'critical' if persistent else 'normal'}", title, body],
-                           capture_output=True, timeout=20)
+        args = [ns, "--app-name=Starlink Monitor", f"--icon={icon}",
+                f"--urgency={'critical' if persistent else 'normal'}"]
+        if persistent:
+            args.append("--expire-time=0")                 # never expires: must be dismissed
+        r = subprocess.run(args + [title, body], capture_output=True, timeout=20)
         if r.returncode == 0:
             return
     # no libnotify CLI: talk to org.freedesktop.Notifications directly (gdbus ships with glib)
@@ -212,13 +241,16 @@ def desktop(title: str, body: str, persistent: bool) -> None:
         raise RuntimeError((r.stderr or b"").decode(errors="replace").strip()[:150] or "gdbus failed")
 
 
-def _toast(title: str, body: str, persistent: bool) -> None:
+def _toast(title: str, body: str, persistent: bool, sound: bool = True) -> None:
     import os
+    # "reminder" toasts stay on screen until the user clicks (needs at least one button)
     scenario = ' scenario="reminder"' if persistent else ""
     actions = ('<actions><action content="OK" arguments="dismiss" activationType="system"/></actions>'
                if persistent else "")
+    audio = ('<audio src="ms-winsoundevent:Notification.Reminder" loop="false"/>' if sound
+             else '<audio silent="true"/>')
     xml = (f'<toast{scenario} duration="long"><visual><binding template="ToastGeneric">'
-           f"<text>{escape(title)}</text><text>{escape(body)}</text></binding></visual>{actions}</toast>")
+           f"<text>{escape(title)}</text><text>{escape(body)}</text></binding></visual>{actions}{audio}</toast>")
     ps = ("[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null;"
           "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType=WindowsRuntime] | Out-Null;"
           "$x = New-Object Windows.Data.Xml.Dom.XmlDocument; $x.LoadXml($env:SM_TOAST);"

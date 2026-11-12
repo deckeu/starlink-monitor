@@ -212,6 +212,7 @@ class StarlinkCollector(Collector):
                 metrics += self.status.normalize(st, ts)
                 try:
                     outlook = self.ctx.updates.check(st, ts)
+                    self.ctx.state["update"] = outlook
                     if outlook and outlook.get("reboot_at"):
                         q = "observed" if outlook["reboot_source"] == "scheduled" else "predicted"
                         metrics.append(Metric("software_update.reboot_at", outlook["reboot_at"], "unix",

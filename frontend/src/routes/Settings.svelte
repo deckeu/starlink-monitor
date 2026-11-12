@@ -144,6 +144,8 @@
   <div class="card grid3">
     <label class="check"><input type="checkbox" bind:checked={s.notifications.enabled} /> enabled</label>
     <label class="check"><input type="checkbox" bind:checked={s.notifications.desktop} /> desktop</label>
+    <label class="check"><input type="checkbox" bind:checked={s.notifications.sound} /> sound</label>
+    <label class="check"><input type="checkbox" bind:checked={s.notifications.require_click} /> stay until clicked</label>
     <label>Reminder before reboot (h)<input type="number" step="0.5" bind:value={s.notifications.reboot_reminder_hours} /></label>
     <label>ntfy server<input bind:value={s.notifications.ntfy_server} /></label>
     <label>ntfy topic (phone push)<input bind:value={s.notifications.ntfy_topic} placeholder="off" /></label>

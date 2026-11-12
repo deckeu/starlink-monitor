@@ -42,6 +42,21 @@ async def notifications_status(request: Request):
     return {"settings": ctx.settings.notifications.model_dump(), "state": st}
 
 
+@router.get("/api/update/pending")
+async def update_pending(request: Request):
+    """Compact firmware-update outlook (polled by the tray icon)."""
+    from ..notify import PENDING, fmt_when
+    o = request.app.state.ctx.state.get("update")
+    if not o:
+        return {"known": False, "pending": False}
+    pending = o.get("state") in PENDING
+    at = o.get("reboot_at")
+    return {"known": True, "pending": pending, "state": o.get("state"), "reboot_at": at,
+            "reboot_source": o.get("reboot_source"),
+            "label": (f"Update pending - reboot {'at' if o.get('reboot_source') == 'scheduled' else 'around'} "
+                      f"{fmt_when(at)}" if pending and at else "Update pending" if pending else "No update pending")}
+
+
 @router.post("/api/notifications/test")
 async def notifications_test(request: Request):
     ctx = request.app.state.ctx

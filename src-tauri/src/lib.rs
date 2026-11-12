@@ -34,12 +34,21 @@ fn app_exit(app: AppHandle) {
     app.exit(0);
 }
 
+const TRAY_NORMAL: &[u8] = include_bytes!("../icons/tray-normal.png");
+const TRAY_PENDING: &[u8] = include_bytes!("../icons/tray-pending.png");
+
+/// Tray status line (first menu entry, informational).
+struct TrayStatus(MenuItem<tauri::Wry>);
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let status = MenuItem::with_id(app, "status", "Checking for dish updates…", false, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "Show / hide panel", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "exit", "Exit Starlink Monitor", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&toggle, &PredefinedMenuItem::separator(app)?, &exit])?;
+    let menu = Menu::with_items(app, &[&status, &PredefinedMenuItem::separator(app)?, &toggle,
+                                       &PredefinedMenuItem::separator(app)?, &exit])?;
+    app.manage(TrayStatus(status));
     TrayIconBuilder::with_id("main")
-        .icon(app.default_window_icon().cloned().expect("app icon"))
+        .icon(tauri::image::Image::from_bytes(TRAY_NORMAL)?)
         .tooltip("Starlink Monitor")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -55,6 +64,40 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         })
         .build(app)?;
     Ok(())
+}
+
+/// Firmware-update badge: every 15 s ask the backend whether an update is pending and show
+/// the tray icon with a yellow "!" (plus the reboot time as the first menu line) while it is.
+/// Runs in Rust, so it works while the panel (webview) is hidden.
+fn watch_updates(app: AppHandle) {
+    std::thread::Builder::new().name("tray-update-badge".into()).spawn(move || {
+        let mut shown: Option<(bool, String)> = None;
+        loop {
+            let (pending, label) = match app.try_state::<Backend>().and_then(|b| b.get_json("/api/update/pending")) {
+                Some(v) if v["known"].as_bool() == Some(true) => (
+                    v["pending"].as_bool().unwrap_or(false),
+                    v["label"].as_str().unwrap_or("").to_string(),
+                ),
+                _ => (false, "Update status unknown (dish not answering yet)".to_string()),
+            };
+            if shown.as_ref() != Some(&(pending, label.clone())) {
+                if let Some(tray) = app.tray_by_id("main") {
+                    let png = if pending { TRAY_PENDING } else { TRAY_NORMAL };
+                    if let Ok(img) = tauri::image::Image::from_bytes(png) {
+                        let _ = tray.set_icon(Some(img));
+                    }
+                    let tip = if pending { format!("Starlink Monitor – {label}") } else { "Starlink Monitor".into() };
+                    let _ = tray.set_tooltip(Some(&tip));
+                }
+                if let Some(st) = app.try_state::<TrayStatus>() {
+                    let _ = st.0.set_text(if pending { format!("⚠ {label}") } else { label.clone() });
+                }
+                eprintln!("[tray] update badge: {} ({label})", if pending { "PENDING" } else { "normal" });
+                shown = Some((pending, label));
+            }
+            std::thread::sleep(Duration::from_secs(15));
+        }
+    }).expect("spawn tray-update-badge");
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -85,6 +128,7 @@ pub fn run() {
             app.manage(Backend::start(app.path().resource_dir().ok()));
             panel::load_width(&handle);
             build_tray(&handle)?;
+            watch_updates(handle.clone());
             if !start_hidden {
                 panel::show(&handle);
             }

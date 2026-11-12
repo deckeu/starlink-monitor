@@ -225,6 +225,24 @@ impl Backend {
         self.inner.0.lock().unwrap().last_port
     }
 
+    /// GET a JSON endpoint of the running backend (plain HTTP/1.1 over loopback, token auth).
+    /// None while the backend is not ready or on any error.
+    pub fn get_json(&self, path: &str) -> Option<serde_json::Value> {
+        use std::io::{Read, Write};
+        let port = self.inner.0.lock().unwrap().info.as_ref()?.port;
+        let mut s = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(2)).ok()?;
+        s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+        write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n", self.token).ok()?;
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).ok()?;
+        let text = String::from_utf8_lossy(&buf);
+        let (head, body) = text.split_once("\r\n\r\n")?;
+        if !head.starts_with("HTTP/1.1 200") {
+            return None;
+        }
+        serde_json::from_str(body).ok()
+    }
+
     /// POST /api/shutdown with the per-launch token (plain HTTP/1.1 over loopback).
     fn request_shutdown(&self, port: u16) -> std::io::Result<()> {
         use std::io::{Read, Write};
