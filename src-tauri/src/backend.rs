@@ -160,7 +160,7 @@ fn stderr_target() -> Stdio {
             .env("STARLINK_MONITOR_PARENT_PID", std::process::id().to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(stderr_target());
+            .stderr(Self::stderr_target());
         // If this shell dies without a clean exit (crash, SIGKILL, dev-server restart), the kernel
         // terminates the backend too, so no orphaned collectors keep running.
         #[cfg(target_os = "linux")]
