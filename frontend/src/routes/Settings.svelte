@@ -53,9 +53,11 @@
     saved = "";
     if (!validate()) return;
     busy = true;
-    const body = structuredClone(s);
-    for (const k of ["latitude", "longitude", "altitude_m"]) body.location[k] = num(body.location[k]);
     try {
+      // $state.snapshot, not structuredClone: s is a Svelte state proxy, which WebKit's
+      // structuredClone rejects ("The object can not be cloned") - Save silently did nothing
+      const body: any = $state.snapshot(s);
+      for (const k of ["latitude", "longitude", "altitude_m"]) body.location[k] = num(body.location[k]);
       const r = await api("/api/settings", { method: "PUT", body: JSON.stringify({ settings: body }) });
       s = structuredClone(r.settings); loc = r.location; saved = "Saved and applied.";
     } catch (e: any) {
