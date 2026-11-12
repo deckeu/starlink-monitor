@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { isTauri } from "@tauri-apps/api/core";
+  import { enable as autoOn, disable as autoOff, isEnabled as autoIs } from "@tauri-apps/plugin-autostart";
   import { api } from "../lib/api/client";
   import { ago } from "../lib/format";
 
@@ -17,7 +19,14 @@
     s = structuredClone(r.settings); loc = r.location; dishLoc = r.dish_location; file = r.config_file;
     health = await api("/health");
   }
-  onMount(() => { load(); });
+  let autostart = $state<boolean | null>(null);
+  let autoErr = $state("");
+  onMount(() => { load(); if (isTauri()) autoIs().then((v) => (autostart = v)).catch((e) => (autoErr = String(e))); });
+  async function setAutostart(on: boolean) {
+    autoErr = "";
+    try { on ? await autoOn() : await autoOff(); autostart = await autoIs(); }
+    catch (e) { autoErr = String(e); autostart = await autoIs().catch(() => null); }
+  }
 
   const num = (v: any) => (v === "" || v === null || v === undefined ? null : Number(v));
   function validate(): boolean {
@@ -30,6 +39,10 @@
     }
     for (const [k, v, lo, hi] of [["dish", s.dish.poll_interval_seconds, 1, 3600], ["network", s.network.poll_interval_seconds, 1, 3600],
                                   ["weather", s.weather.refresh_interval_minutes, 5, 1440], ["retention", s.database.retention_days, 1, 3650],
+                                  ["aggregates", s.database.rollup_retention_days, 1, 36500],
+                                  ["throughput interval", s.network.throughput_interval_hours, 1, 168],
+                                  ["download size", s.network.throughput_download_mb, 1, 500],
+                                  ["upload size", s.network.throughput_upload_mb, 0, 200],
                                   ["elevation", s.satellite.minimum_elevation_degrees, 0, 89]] as [string, any, number, number][])
       if (isNaN(Number(v)) || Number(v) < lo || Number(v) > hi) e[k] = `must be between ${lo} and ${hi}`;
     errors = e;
@@ -97,11 +110,34 @@
     <label>Internet host<input bind:value={s.network.external_host} /></label>
     <label>DNS server<input bind:value={s.network.dns_server} /></label>
     <label>Weather every (min)<input type="number" bind:value={s.weather.refresh_interval_minutes} /></label>
-    <label>Keep data (days)<input type="number" bind:value={s.database.retention_days} /></label>
+    <label>Keep detail (days)<input type="number" bind:value={s.database.retention_days} /></label>
+    <label>Keep hourly (days)<input type="number" bind:value={s.database.rollup_retention_days} /></label>
     <label class="check"><input type="checkbox" bind:checked={s.network.enabled} /> network probes</label>
     <label class="check"><input type="checkbox" bind:checked={s.weather.enabled} /> weather</label>
   </div>
-  {#each ["elevation", "network", "weather", "retention"] as k}{#if errors[k]}<div class="err">{k}: {errors[k]}</div>{/if}{/each}
+  <p class="small muted">Older than "keep detail", samples are aggregated per hour (avg/min/max) before deletion;
+    History shows those hourly values for long ranges.</p>
+
+  <h2>Throughput test (optional)</h2>
+  <div class="card grid3">
+    <label class="check"><input type="checkbox" bind:checked={s.network.throughput_enabled} /> scheduled test</label>
+    <label>Every (h)<input type="number" bind:value={s.network.throughput_interval_hours} /></label>
+    <span></span>
+    <label>Download (MB)<input type="number" bind:value={s.network.throughput_download_mb} /></label>
+    <label>Upload (MB)<input type="number" bind:value={s.network.throughput_upload_mb} /></label>
+  </div>
+  <p class="small muted">Downloads/uploads that amount of data via Cloudflare's speed-test endpoints and records the
+    achieved rate (observed, end-to-end from this computer). Each run uses real data on your Starlink plan.</p>
+
+  {#if isTauri()}
+  <h2>Startup</h2>
+  <div class="card">
+    <label class="check"><input type="checkbox" checked={!!autostart} disabled={autostart === null}
+      onchange={(e) => setAutostart((e.target as HTMLInputElement).checked)} /> Start at login (hidden in the tray, monitoring)</label>
+    {#if autoErr}<div class="err">{autoErr}</div>{/if}
+  </div>
+  {/if}
+  {#each ["elevation", "network", "weather", "retention", "aggregates", "throughput interval", "download size", "upload size"] as k}{#if errors[k]}<div class="err">{k}: {errors[k]}</div>{/if}{/each}
   {#if errors.server}<div class="err">{errors.server}</div>{/if}
 
   <div class="row" style:margin-top="10px">

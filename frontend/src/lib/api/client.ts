@@ -89,3 +89,26 @@ export function openTelemetry(onMessage: (m: Envelope) => void, onState: (open: 
     send: (m: object) => { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); },
   };
 }
+
+/** Forward a message to the backend log (frontend diagnostics; never throws). */
+export function clientLog(level: "info" | "warn" | "error", message: string) {
+  api("/api/diagnostics/client", { method: "POST", body: JSON.stringify({ level, message }),
+                                   headers: { "Content-Type": "application/json" } }).catch(() => {});
+}
+
+let hooked = false;
+/** Mirror uncaught errors and console.error/warn into the backend log (rate-limited). */
+export function hookClientErrors() {
+  if (hooked) return;
+  hooked = true;
+  let budget = 50;
+  const send = (level: "warn" | "error", args: unknown[]) => {
+    if (budget-- <= 0) return;
+    clientLog(level, args.map((a) => (a instanceof Error ? `${a.message}\n${a.stack ?? ""}` : typeof a === "string" ? a : JSON.stringify(a))).join(" "));
+  };
+  const ce = console.error.bind(console), cw = console.warn.bind(console);
+  console.error = (...a: unknown[]) => { send("error", a); ce(...a); };
+  console.warn = (...a: unknown[]) => { send("warn", a); cw(...a); };
+  window.addEventListener("error", (e) => send("error", [`${e.message} @ ${e.filename}:${e.lineno}`]));
+  window.addEventListener("unhandledrejection", (e) => send("error", ["unhandled rejection:", String((e as any).reason?.message ?? ""), String((e as any).reason?.stack ?? (e as any).reason)]));
+}

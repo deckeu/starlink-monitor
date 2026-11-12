@@ -4,7 +4,7 @@
 set -uo pipefail
 OUT=${1:-$TMPDIR/sky-test}; mkdir -p "$OUT/data"
 cd "$(dirname "$0")/.."
-export STARLINK_MONITOR_DATA_DIR="$OUT/data" STARLINK_MONITOR_CONFIG="$OUT/config.toml" XDG_CONFIG_HOME="$OUT/xdg"
+export STARLINK_MONITOR_DATA_DIR="$OUT/data" STARLINK_MONITOR_CONFIG="$OUT/config.toml" XDG_CONFIG_HOME="$OUT/xdg" XDG_DATA_HOME="$OUT/xdgdata"
 cp ~/.local/share/starlink-monitor/omm_cache.json "$OUT/data/" 2>/dev/null
 # reuse the real tile cache (never re-download tiles for tests) and the user's configured location
 ln -sfn ~/.local/share/starlink-monitor/map_cache "$OUT/data/map_cache"

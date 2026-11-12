@@ -11,7 +11,7 @@ BIN=src-tauri/target/debug/starlink-monitor
 export STARLINK_MONITOR_DATA_DIR="$OUT/data" STARLINK_MONITOR_CONFIG="$OUT/config.toml"
 mkdir -p "$OUT/data"; cp ~/.local/share/starlink-monitor/omm_cache.json "$OUT/data/" 2>/dev/null
 printf '[location]\nsource = "manual"\nlatitude = 45.0\nlongitude = 10.0\naltitude_m = 100.0\n' > "$OUT/config.toml"
-export XDG_CONFIG_HOME="$OUT/xdg"   # Tauri's own window.json too
+export XDG_CONFIG_HOME="$OUT/xdg" XDG_DATA_HOME="$OUT/xdgdata"   # Tauri's own window.json too
 SLIDE_DEBUG=1 "$BIN" >"$OUT/app.log" 2>&1 &
 APP=$!
 win=""

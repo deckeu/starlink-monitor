@@ -24,6 +24,27 @@ async def health(request: Request):
             "config_file": str(user_config_file())}
 
 
+@router.post("/api/shutdown")
+async def shutdown(request: Request):
+    """Graceful stop requested by the desktop shell (Exit). Collectors stop, pending database
+    writes are flushed by the lifespan shutdown. Used on every OS (Windows has no SIGTERM)."""
+    stop = getattr(request.app.state, "request_shutdown", None)
+    if stop is None:
+        raise HTTPException(501, "not running under the production launcher")
+    stop()
+    return {"ok": True}
+
+
+@router.post("/api/diagnostics/client")
+async def client_log(request: Request):
+    """Frontend errors/warnings (and one-off capability reports such as the WebGL renderer)
+    land in the backend log, so webview problems are diagnosable without devtools."""
+    body = await request.json()
+    level = {"error": 40, "warn": 30}.get(str(body.get("level")), 20)
+    __import__("logging").getLogger("frontend").log(level, "%s", str(body.get("message", ""))[:2000])
+    return {"ok": True}
+
+
 @router.get("/api/settings")
 async def get_settings(request: Request):
     ctx = request.app.state.ctx

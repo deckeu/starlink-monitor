@@ -73,6 +73,23 @@ class SatellitePosition(Base):
     quality: Mapped[str] = mapped_column(String(12), default="calculated")
 
 
+class MetricRollup(Base):
+    """Hourly aggregate of detailed samples older than the retention window (spec 6:
+    aggregate older data before deletion). Keeps the original source/unit/quality."""
+    __tablename__ = "metric_rollups"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    table: Mapped[str] = mapped_column(String(16))           # dish | network | weather
+    ts: Mapped[float] = mapped_column(Float, index=True)     # start of the hour (unix s)
+    metric: Mapped[str] = mapped_column(String(64), index=True)
+    source: Mapped[str] = mapped_column(String(64))
+    unit: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    quality: Mapped[str] = mapped_column(String(12))
+    n: Mapped[int] = mapped_column(Integer)
+    avg: Mapped[float] = mapped_column(Float)
+    min: Mapped[float] = mapped_column(Float)
+    max: Mapped[float] = mapped_column(Float)
+
+
 class SettingRow(Base):
     """Mirror of the validated user configuration (history of changes)."""
     __tablename__ = "settings"
@@ -82,4 +99,5 @@ class SettingRow(Base):
 
 
 Index("ix_dish_metrics_metric_ts", DishMetric.metric, DishMetric.ts)
+Index("ix_rollups_table_metric_ts", MetricRollup.table, MetricRollup.metric, MetricRollup.ts)
 Index("ix_network_metrics_metric_ts", NetworkMetric.metric, NetworkMetric.ts)

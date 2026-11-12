@@ -41,10 +41,15 @@ external_host = "1.1.1.1"
 dns_server = "1.1.1.1"
 dns_query = "starlink.com"
 loss_window = 60                  # number of recent probes used for packet-loss %
+throughput_enabled = false        # scheduled speed test (Cloudflare); transfers real data
+throughput_interval_hours = 6
+throughput_download_mb = 25
+throughput_upload_mb = 10
 
 [weather]
 enabled = true
 refresh_interval_minutes = 15
 
 [database]
-retention_days = 30
+retention_days = 30               # detailed samples; older ones are aggregated per hour first
+rollup_retention_days = 365       # hourly aggregates

@@ -16,7 +16,8 @@ from pydantic import BaseModel, Field, model_validator
 
 APP_ID = "starlink-monitor"
 VERSION = "0.1.0"
-REPO_ROOT = Path(__file__).resolve().parents[2]
+# packaged sidecar (PyInstaller): data files live under sys._MEIPASS, laid out like the repo
+REPO_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
 DEFAULT_TOML = REPO_ROOT / "config" / "default.toml"
 
 
@@ -93,6 +94,10 @@ class NetworkCfg(BaseModel):
     dns_server: str = "1.1.1.1"
     dns_query: str = "starlink.com"
     loss_window: int = Field(60, ge=5, le=3600)
+    throughput_enabled: bool = False          # opt-in: each test transfers real data
+    throughput_interval_hours: float = Field(6, ge=1, le=168)
+    throughput_download_mb: float = Field(25, ge=1, le=500)
+    throughput_upload_mb: float = Field(10, ge=0, le=200)
 
 
 class WeatherCfg(BaseModel):
@@ -101,7 +106,8 @@ class WeatherCfg(BaseModel):
 
 
 class DatabaseCfg(BaseModel):
-    retention_days: int = Field(30, ge=1, le=3650)
+    retention_days: int = Field(30, ge=1, le=3650)            # detailed samples
+    rollup_retention_days: int = Field(365, ge=1, le=36500)   # hourly aggregates of older data
 
 
 class Settings(BaseModel):

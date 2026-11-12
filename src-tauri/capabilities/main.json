@@ -7,6 +7,9 @@
     "core:event:default",
     "core:window:allow-start-resize-dragging",
     "core:window:allow-hide",
-    "opener:allow-open-url"
+    "opener:allow-open-url",
+    "autostart:allow-enable",
+    "autostart:allow-disable",
+    "autostart:allow-is-enabled"
   ]
 }

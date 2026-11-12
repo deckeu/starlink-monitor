@@ -1,6 +1,7 @@
 """Network collector: gateway reachability, external latency/loss (ICMP via the system ping
 tool, no privileges needed) and DNS round-trip time (raw UDP query to a configured resolver).
-Optional throughput tests are not implemented in v0.1 and are reported as unavailable."""
+Optional scheduled throughput tests run in collectors/throughput.py; their latest result is
+merged into the network state here."""
 from __future__ import annotations
 
 import asyncio
@@ -139,10 +140,14 @@ class NetworkCollector(Collector):
                 M("external.host", cfg.external_host, None, SRC_PING),
                 M("external.packet_loss", round(self._loss("ext", ext_rtt is not None), 2), "%", SRC_PING),
                 M("dns.latency", round(dns, 2), "ms", SRC_DNS) if dns is not None
-                else unavailable("dns.latency", SRC_DNS, "ms", "no reply"),
-                unavailable("throughput.download", "network.throughput_test", "Mbps",
-                            "scheduled throughput tests not implemented yet")]
-        self.ctx.state["network"] = {"ts": ts, "metrics": {m.metric: m.to_dict() for m in out}}
+                else unavailable("dns.latency", SRC_DNS, "ms", "no reply")]
+        tp = self.ctx.state.get("throughput")
+        reason = ("throughput tests disabled in Settings" if not cfg.throughput_enabled
+                  else "no throughput test completed yet")
+        for k in ("throughput.download", "throughput.upload"):
+            if not tp or k not in tp:
+                out.append(unavailable(k, "network.throughput_cloudflare", "Mbps", reason))
+        self.ctx.state["network"] = {"ts": ts, "metrics": {**{m.metric: m.to_dict() for m in out}, **(tp or {})}}
         self.ctx.hub.publish("network", self.ctx.state["network"])
         self.ctx.repo.add_metrics("network", [m for m in out if m.quality != "unavailable"
                                               and not isinstance(m.value, str)])

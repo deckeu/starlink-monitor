@@ -65,6 +65,19 @@ export class SkyInterpolator {
     return out;
   }
 
+  /** Raw interpolated ENU positions (km) at unix time t, above the threshold unless includeBelow. */
+  enuAt(t: number, includeBelow = false): { norad_id: number; name: string; e: number; n: number; u: number }[] {
+    const out = [];
+    for (const [id, rec] of this.sats) {
+      const p = evalSpline(rec.s, t);
+      if (!p) continue;
+      const [e, n, u] = p;
+      if (!includeBelow && (Math.asin(u / Math.hypot(e, n, u)) * 180) / Math.PI < this.minElevation) continue;
+      out.push({ norad_id: id, name: rec.name, e, n, u });
+    }
+    return out;
+  }
+
   get size() {
     return this.sats.size;
   }

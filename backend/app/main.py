@@ -38,7 +38,7 @@ def create_app(token: str) -> FastAPI:
     app = FastAPI(title="Starlink Monitor backend", version=VERSION, lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
     app.state.token = token
-    app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_methods=["GET", "PUT"],
+    app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_methods=["GET", "PUT", "POST"],
                        allow_headers=["authorization", "content-type"])
     app.include_router(build_router())
     return app

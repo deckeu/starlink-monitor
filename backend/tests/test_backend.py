@@ -236,3 +236,85 @@ def test_map_zoomed_view_consistent_with_full_view():
     laC, loC, _ = maps.plot_to_ground(201, 41.5, 13.4, margin_px=10, zoom=8, ox=40, oy=40)
     la0, lo0, _ = maps.plot_to_ground(201, 41.5, 13.4, margin_px=10)
     assert abs(laC[100, 100] - la0[140, 140]) < 1e-9 and abs(loC[100, 100] - lo0[140, 140]) < 1e-9
+
+
+# ---------------------------------------------------------------- retention: hourly rollups
+@pytest.mark.asyncio
+async def test_retention_rolls_up_before_deleting(tmp_path):
+    from app.database.database import Database
+    from app.database.repository import Repository
+    from app.metrics import Metric
+    db = Database(tmp_path / "t.db"); await db.start()
+    repo = Repository(db)
+    h0 = 1_700_000_000 - 1_700_000_000 % 3600            # an hour boundary
+    old = [Metric("pop_ping_latency_ms", v, "ms", "dish.get_status", "observed", h0 + 60 * k)
+           for k, v in enumerate([10, 20, 30, 40])]
+    new = [Metric("pop_ping_latency_ms", 99, "ms", "dish.get_status", "observed", h0 + 3 * 3600 + 5)]
+    repo.add_metrics("dish", old + new)
+    repo.add_event("x", "diagnostic", "info", "old", ts=h0 + 1)
+    repo.purge_older_than(h0 + 2 * 3600 + 1800)              # floors to h0 + 2 h
+    await db.close(); db = Database(tmp_path / "t.db"); await db.start(); repo = Repository(db)
+    hist = await repo.metric_history("dish", "pop_ping_latency_ms", h0 - 10, h0 + 4 * 3600)
+    assert [h.get("aggregated", False) for h in hist] == [True, False]
+    agg = hist[0]
+    assert agg["n"] == 4 and agg["value"] == 25 and agg["min"] == 10 and agg["max"] == 40
+    assert agg["ts"] == h0 + 1800 and agg["quality"] == "observed" and agg["source"] == "dish.get_status"
+    assert hist[1]["value"] == 99
+    assert (await repo.counts())["dish_events"] == 0
+    repo.purge_older_than(h0 + 3 * 3600, rollup_cutoff_ts=h0 + 3600)   # rollups expire too
+    await db.close(); db = Database(tmp_path / "t.db"); await db.start(); repo = Repository(db)
+    assert (await repo.counts())["metric_rollups"] == 0
+    await db.close()
+
+
+# ---------------------------------------------------------------- throughput test
+@pytest.mark.asyncio
+async def test_throughput_measurement_with_mock_server():
+    import httpx
+    from app.collectors import throughput as tp
+    seen = {}
+
+    def handler(req: httpx.Request):
+        if req.method == "GET":
+            n = int(req.url.params["bytes"])
+            return httpx.Response(200, content=b"\0" * n)
+        seen["up"] = len(req.content)
+        return httpx.Response(200, json={})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        down = await tp.measure_download(c, 2_000_000)
+        up = await tp.measure_upload(c, 500_000)
+    assert down > 0 and up > 0 and seen["up"] == 500_000
+
+    def short(req):
+        return httpx.Response(200, content=b"\0" * 10)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(short)) as c:
+        with pytest.raises(RuntimeError):
+            await tp.measure_download(c, 1_000_000)
+
+
+# ---------------------------------------------------------------- globe data
+def test_track_endpoint_matches_skyfield(tmp_path, monkeypatch):
+    monkeypatch.setenv("STARLINK_MONITOR_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("STARLINK_MONITOR_CONFIG", str(tmp_path / "config.toml"))
+    import datetime as dt
+    from fastapi.testclient import TestClient
+    from skyfield.api import wgs84
+    from app.main import create_app
+    from app.satellites.propagation import Constellation, timescale
+    epoch = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000")
+    con = Constellation([_omm(i, epoch) for i in range(3)])
+    with TestClient(create_app("tok")) as c:
+        c.app.state.ctx.collectors["celestrak"].constellation = con
+        H = {"Authorization": "Bearer tok"}
+        r = c.get("/api/satellites/track?norad_id=70001&minutes_back=10&minutes_ahead=20&step_s=60", headers=H).json()
+        assert r["quality"] == "predicted" and len(r["samples"]) == 31
+        ts, la, lo, alt = r["samples"][7]
+        p = wgs84.geographic_position_of(con.sats[1].at(timescale().from_datetime(
+            dt.datetime.fromtimestamp(ts, dt.timezone.utc))))
+        assert abs(p.latitude.degrees - la) < 1e-3 and abs(p.longitude.degrees - lo) < 1e-3
+        assert abs(p.elevation.km - alt) < 0.05 and 300 < alt < 700
+        assert c.get("/api/satellites/track?norad_id=1", headers=H).status_code == 404
+        h = c.get("/api/satellites/positions/history?at=0", headers=H).json()
+        assert h["satellites"] == [] and h["range"]["instants"] == 0
+        assert c.get("/api/map/tile/nope/1/0/0", headers=H).status_code == 404
+        assert c.get("/api/map/tile/street/2/9/0", headers=H).status_code == 404     # x out of range

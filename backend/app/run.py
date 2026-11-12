@@ -85,6 +85,7 @@ def main(argv=None):
     # access_log off: the WebSocket URL carries the per-launch token and must never be logged
     config = uvicorn.Config(app, log_config=None, access_log=False, ws_ping_interval=20, lifespan="on")
     server = uvicorn.Server(config)
+    app.state.request_shutdown = lambda: setattr(server, "should_exit", True)
 
     async def serve():
         task = asyncio.create_task(server.serve(sockets=[sock]))

@@ -21,10 +21,24 @@ unavailable** with its source. Built to `Starlink_Monitor_Project_Specification_
 - **M3 satellite engine** – done: OMM download/validate/cache (last-known-good kept,
   CelesTrak rate limit respected), vectorized SGP4 for all ~11k satellites (verified against
   Skyfield to < 1e-6°), visibility, passes.
-- **M4 Cesium globe** – next (the Satellites screen has a 2-D sky plot meanwhile).
-- **M5 continuous monitoring** – partly: collectors, WebSocket, history, minimal tray
-  (show/hide, Exit). Not yet: autostart at login, full tray UX.
-- **M6 packaging** – not started (PyInstaller sidecar + AppImage / Windows installer).
+- **M4 Cesium globe** – done: Satellites → Globe (`frontend/src/lib/cesium/`). Earth with the
+  same keyless imagery as the sky map (served through the backend tile cache, no Cesium ion),
+  dish marker, visibility footprint for the minimum elevation, live visible satellites
+  (point primitives updated in place every frame, 30 fps), optional whole constellation,
+  selected satellite's predicted track + line of sight, dish boresight arrow only when the dish
+  reports it, and a time scrubber over the stored position samples. The 2-D sky plot remains
+  (Sky ⇄ Globe).
+- **M5 continuous monitoring** – done: collectors keep running while the panel is hidden;
+  tray Exit / ⏻ / `starlink-monitor --quit` stop the backend gracefully (API shutdown request,
+  SIGTERM fallback, DB writes flushed). Single instance (a second launch shows the panel).
+  Settings → *Start at login* (XDG autostart / Windows Run key, starts hidden in the tray).
+  Retention: detailed samples for `retention_days`, then hourly avg/min/max rollups
+  (`metric_rollups`) for `rollup_retention_days`. Optional scheduled throughput test.
+  Verified by `scripts/test-lifecycle-headless.sh`.
+- **M6 packaging** – Linux done: `scripts/build-linux.sh` → PyInstaller onedir backend
+  (bundled as a resource) + .deb / .rpm / .AppImage, validated in a clean Fedora container.
+  Windows: `scripts/build-windows.ps1` (build on Windows) or the manual GitHub Actions
+  workflow `.github/workflows/release.yml`; not yet built/tested on Windows 11.
 
 ## Panel window
 
@@ -62,12 +76,22 @@ The backend environment `backend/.venv` is a self-contained conda-forge Python 3
 (micromamba), so the same interpreter runs on the host and inside the box. Recreate with:
 `micromamba create -p backend/.venv -c conda-forge python=3.12 && backend/.venv/bin/python -m pip install -r backend/requirements.txt`
 
+### Release builds
+
+```bash
+scripts/build-linux.sh                 # inside starlink-dev: backend sidecar + deb/rpm/AppImage
+```
+Windows 11: `powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1` on a Windows
+machine (Rust MSVC, Bun, Python 3.12).
+
 ### GUI tests without touching the real desktop
 
 ```bash
 bun tauri build --debug --no-bundle    # debug binary with the frontend embedded
 scripts/headless-session.sh scripts/test-panel-headless.sh /tmp/panel-test
 ```
+Also `test-sky-headless.sh` (sky view, map, zoom), `test-globe-headless.sh` (Cesium globe) and
+`test-lifecycle-headless.sh` (M5: collection while hidden, single instance, clean exit).
 `headless-session.sh` runs the command on an invisible Xvfb display with its own window
 manager and private D-Bus session — no windows, focus changes or tray icons on the real
 desktop. The panel test uses a throwaway config/database and a test-only location.

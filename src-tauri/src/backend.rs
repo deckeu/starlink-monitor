@@ -28,12 +28,14 @@ struct Inner {
     restarts: u32,
     shutting_down: bool,
     last_error: Option<String>,
+    last_port: Option<u16>,
 }
 
 #[derive(Clone)]
 pub struct Backend {
     inner: Arc<(Mutex<Inner>, Condvar)>,
     token: String,
+    resource_dir: Option<PathBuf>,
 }
 
 fn random_token() -> String {
@@ -43,10 +45,12 @@ fn random_token() -> String {
 }
 
 /// How to start the backend.
-/// Development: the repository's backend virtualenv (`backend/.venv`), `python -m app.run`.
-/// Packaged builds (M6): the PyInstaller sidecar next to the executable.
-/// `STARLINK_BACKEND_CMD` overrides both (whitespace-separated command line).
-fn backend_command() -> Command {
+/// * `STARLINK_BACKEND_CMD` overrides everything (whitespace-separated command line).
+/// * Debug builds: the repository's backend virtualenv (`backend/.venv`), `python -m app.run`.
+/// * Packaged builds (M6): the PyInstaller onedir sidecar bundled as a resource
+///   (`<resource dir>/binaries/starlink-backend/starlink-backend[.exe]`), else next to the exe,
+///   else (a release build run from the repo) the virtualenv again.
+fn backend_command(resource_dir: Option<PathBuf>) -> Command {
     if let Ok(cmdline) = std::env::var("STARLINK_BACKEND_CMD") {
         let mut parts = cmdline.split_whitespace();
         let mut c = Command::new(parts.next().unwrap_or("starlink-backend"));
@@ -54,24 +58,48 @@ fn backend_command() -> Command {
         return c;
     }
     let repo_backend = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../backend");
+    // conda/micromamba env: .venv/python.exe (Windows) or .venv/bin/python; a stdlib venv on
+    // Windows: .venv/Scripts/python.exe
     let py = if cfg!(windows) {
-        repo_backend.join(".venv/python.exe")
+        [".venv/python.exe", ".venv/Scripts/python.exe"].iter().map(|p| repo_backend.join(p))
+            .find(|p| p.exists()).unwrap_or_else(|| repo_backend.join(".venv/python.exe"))
     } else {
         repo_backend.join(".venv/bin/python")
     };
-    if cfg!(debug_assertions) || py.exists() {
+    let venv = |py: PathBuf| {
         let mut c = Command::new(py);
         c.args(["-m", "app.run"]).current_dir(&repo_backend);
-        return c;
+        c
+    };
+    if cfg!(debug_assertions) && py.exists() {
+        return venv(py);
     }
-    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf()));
     let name = if cfg!(windows) { "starlink-backend.exe" } else { "starlink-backend" };
-    Command::new(exe_dir.map(|d| d.join(name)).unwrap_or_else(|| PathBuf::from(name)))
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf()));
+    let candidates = [
+        resource_dir.map(|d| d.join("binaries").join("starlink-backend").join(name)),
+        exe_dir.clone().map(|d| d.join("starlink-backend").join(name)),
+        exe_dir.map(|d| d.join(name)),
+    ];
+    for c in candidates.into_iter().flatten() {
+        if c.exists() {
+            let mut cmd = Command::new(&c);
+            if let Some(dir) = c.parent() {
+                cmd.current_dir(dir);
+            }
+            return cmd;
+        }
+    }
+    if py.exists() {
+        return venv(py);
+    }
+    Command::new(name)
 }
 
 impl Backend {
-    pub fn start() -> Backend {
-        let b = Backend { inner: Arc::new((Mutex::new(Inner::default()), Condvar::new())), token: random_token() };
+    pub fn start(resource_dir: Option<PathBuf>) -> Backend {
+        let b = Backend { inner: Arc::new((Mutex::new(Inner::default()), Condvar::new())), token: random_token(),
+                          resource_dir };
         let sup = b.clone();
         thread::Builder::new().name("backend-supervisor".into()).spawn(move || sup.supervise()).unwrap();
         b
@@ -112,7 +140,7 @@ impl Backend {
 
     /// Start one backend process; returns a closure that blocks until it exits.
     fn spawn_once(&self) -> std::io::Result<Box<dyn FnMut() -> String>> {
-        let mut cmd = backend_command();
+        let mut cmd = backend_command(self.resource_dir.clone());
         cmd.env("STARLINK_MONITOR_TOKEN", &self.token)
             .env("STARLINK_MONITOR_PARENT_PID", std::process::id().to_string())
             .stdin(Stdio::null())
@@ -193,22 +221,40 @@ impl Backend {
         }
     }
 
-    /// Graceful shutdown: SIGTERM, wait up to 8 s, then kill.
+    fn last_port(&self) -> Option<u16> {
+        self.inner.0.lock().unwrap().last_port
+    }
+
+    /// POST /api/shutdown with the per-launch token (plain HTTP/1.1 over loopback).
+    fn request_shutdown(&self, port: u16) -> std::io::Result<()> {
+        use std::io::{Read, Write};
+        let mut s = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(2))?;
+        s.set_read_timeout(Some(Duration::from_secs(2)))?;
+        write!(s, "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", self.token)?;
+        let mut buf = [0u8; 64];
+        let _ = s.read(&mut buf);
+        Ok(())
+    }
+
+    /// Graceful shutdown: API request (+ SIGTERM on Unix), wait up to 8 s, then kill.
     pub fn shutdown(&self) {
         let child = {
             let mut g = self.inner.0.lock().unwrap();
             g.shutting_down = true;
+            g.last_port = g.info.as_ref().map(|i| i.port).or(g.last_port);
             g.info = None;
             g.child.take()
         };
+        let port = self.inner.0.lock().unwrap().info.as_ref().map(|i| i.port);
         let Some(mut child) = child else { return };
+        // Ask for a graceful stop over the loopback API first (works on every OS; Windows has
+        // no SIGTERM), then SIGTERM on Unix as a fallback; kill only after the deadline.
+        if let Some(port) = port.or(self.last_port()) {
+            let _ = self.request_shutdown(port);
+        }
         #[cfg(unix)]
         unsafe {
             libc::kill(child.id() as i32, libc::SIGTERM);
-        }
-        #[cfg(windows)]
-        {
-            let _ = child.kill(); // no SIGTERM on Windows; a CTRL_BREAK handler is an M6 item
         }
         let deadline = Instant::now() + Duration::from_secs(8);
         while Instant::now() < deadline {

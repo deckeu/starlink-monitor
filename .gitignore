@@ -18,3 +18,5 @@ backend/app/generated/device_pb2*.py
 backend/app/generated/device_pb2*.pyi
 .vscode/
 *.log
+backend/build/
+backend/*.spec

@@ -100,6 +100,17 @@ def needed_zoom(lat, lon, max_zoom: int) -> np.ndarray:
 
 
 # ---------------------------------------------------------------- tiles
+_DL_SEM: "asyncio.Semaphore | None" = None
+
+
+def _download_sem() -> asyncio.Semaphore:
+    """Process-wide limit on concurrent tile downloads (all styles, all callers)."""
+    global _DL_SEM
+    if _DL_SEM is None:
+        _DL_SEM = asyncio.Semaphore(4)
+    return _DL_SEM
+
+
 class TileCache:
     def __init__(self, root: Path):
         self.root = root
@@ -116,7 +127,7 @@ class TileCache:
             else:
                 todo.append(k)
         if todo:
-            sem = asyncio.Semaphore(2)              # be gentle with the tile servers
+            sem = _download_sem()                   # be gentle with the tile servers
             url = STYLES[style]["url"]
             async with httpx.AsyncClient(timeout=20, headers={"User-Agent": UA}, follow_redirects=True) as c:
                 async def fetch(k):
@@ -133,7 +144,8 @@ class TileCache:
                     p.write_bytes(r.content)
                     out[k] = r.content
                 await asyncio.gather(*(fetch(k) for k in todo))
-            log.info("map tiles %s: %d cached, %d downloaded", style, len(keys) - len(todo), len(todo))
+            (log.info if len(todo) > 1 else log.debug)(
+                "map tiles %s: %d cached, %d downloaded", style, len(keys) - len(todo), len(todo))
         return out
 
 

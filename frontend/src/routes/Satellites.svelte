@@ -20,6 +20,43 @@
   let mapStyles = $state<Record<string, { attribution: string; dim: number }>>({});
   let shellKm = $state(550);
   let mapState = $state({ loading: false, error: "" });
+  // view: 2-D sky plot or 3-D globe (Cesium, loaded on demand)
+  let view = $state<"sky" | "globe">((localStorage.getItem("satView") as any) ?? "sky");
+  $effect(() => { localStorage.setItem("satView", view); });
+  let GlobeC = $state<any>(null);
+  let globeErr = $state("");
+  let globeWarn = $state("");
+  let globeStats = $state<{ fps: number; points: number; renderer: string } | null>(null);
+  let showAll = $state(false);
+  let track = $state<any>(null);
+  // time scrubber over stored position samples (null = live)
+  let histRange = $state<{ first: number | null; last: number | null; instants: number } | null>(null);
+  let scrubTs = $state<number | null>(null);
+  let history = $state<any>(null);
+  $effect(() => {
+    if (view === "globe" && !GlobeC && !globeErr)
+      import("../lib/cesium/Globe.svelte").then((m) => (GlobeC = m.default)).catch((e) => (globeErr = `${e.message}`));
+  });
+  $effect(() => {                                            // selected satellite's track, refreshed each minute
+    const id = selected;
+    if (view !== "globe" || id === null) { track = null; return; }
+    const load = () => api(`/api/satellites/track?norad_id=${id}&minutes_back=20&minutes_ahead=95&step_s=30`)
+      .then((r) => { if (selected === id) track = r; }).catch(() => (track = null));
+    load();
+    const iv = setInterval(load, 60_000);
+    return () => clearInterval(iv);
+  });
+  async function loadRange() { try { histRange = (await api("/api/satellites/positions/history")).range; } catch { histRange = null; } }
+  let scrubTimer: ReturnType<typeof setTimeout> | null = null;
+  function scrubTo(ts: number | null) {
+    scrubTs = ts;
+    if (scrubTimer) clearTimeout(scrubTimer);
+    if (ts === null) { history = null; return; }
+    scrubTimer = setTimeout(async () => {
+      try { const r = await api(`/api/satellites/positions/history?at=${ts}`); if (scrubTs === ts) history = r.ts ? r : { ts: null, satellites: [] }; }
+      catch { history = null; }
+    }, 120);
+  }
   $effect(() => { localStorage.setItem("skyMap", mapStyle); });
 
   const sel = $derived(rows.find((x) => x.norad_id === selected));
@@ -73,6 +110,9 @@
     </div>
     <div class="card" style:margin-top="8px">
       <div class="row maprow small">
+        <button class:primary={view === "sky"} onclick={() => (view = "sky")}>Sky</button>
+        <button class:primary={view === "globe"} onclick={() => { view = "globe"; loadRange(); }}>Globe</button>
+        <span class="sep"></span>
         <span class="muted">Map</span>
         {#each MAPS as [k, label]}
           <button class:primary={mapStyle === k} onclick={() => (mapStyle = k)}>{label}</button>
@@ -81,18 +121,52 @@
         {#if mapState.loading}<span class="muted">loading map…</span>{/if}
         {#if mapState.error}<span style:color="var(--red)">{mapState.error}</span>{/if}
       </div>
+      {#if view === "sky"}
       <SkyCanvas points={() => sky.at(Date.now() / 1000)} minElevation={skyState.min_elevation}
                  {selected} {boresight} {desired} onpick={pick} onstats={(s) => (stats = s)}
                  {mapStyle} mapInfo={mapStyles[mapStyle] ?? null} onmapstate={(s) => (mapState = s)} />
+      {:else}
+        <div class="row small globebar">
+          <button class:primary={showAll} onclick={() => (showAll = !showAll)}
+                  title="Also show every tracked Starlink satellite (grey, refreshed every 5 s)">Whole constellation</button>
+          <span class="spacer"></span>
+          {#if histRange?.instants}
+            <span class="muted">{scrubTs === null ? "live" : `stored ${dateTime(history?.ts ?? scrubTs)}`}</span>
+            <input type="range" min={histRange.first} max={histRange.last} step="60"
+                   value={scrubTs ?? histRange.last} oninput={(e) => scrubTo(+(e.target as HTMLInputElement).value)} />
+            <button disabled={scrubTs === null} onclick={() => scrubTo(null)}>Live</button>
+          {/if}
+        </div>
+        {#if globeErr}
+          <div class="card warn small">{globeErr}<br /><span class="muted">The 2-D sky view keeps working.</span></div>
+        {:else if !GlobeC}
+          <div class="muted small">loading globe…</div>
+        {:else}
+          <GlobeC {sky} observer={skyState.observer} minElevation={skyState.min_elevation} {shellKm} {selected}
+                  {boresight} mapStyle={mapStyle === "none" ? "dark" : mapStyle}
+                  attribution={mapStyles[mapStyle === "none" ? "dark" : mapStyle]?.attribution ?? ""}
+                  {showAll} {track} {history} onpick={pick} onstats={(s: any) => (globeStats = s)}
+                  onerror={(m: string) => (m.startsWith("3-D") ? (globeErr = m) : (globeWarn = m))} />
+          {#if globeWarn}<div class="small" style:color="var(--red)">{globeWarn}</div>{/if}
+        {/if}
+      {/if}
       <div class="legend small muted">
         <span><i style:background="var(--blue)"></i>satellite (calculated)</span>
         <span><i class="cross"></i>dish boresight (observed)</span>
         <span><i class="ring"></i>desired boresight</span>
       </div>
+      {#if view === "sky"}
       <div class="attr"><span>Scroll to zoom · drag to pan · double-click to reset</span>
         {#if mapStyle !== "none" && mapStyles[mapStyle]}<span>{mapStyles[mapStyle].attribution}</span>{/if}</div>
+      {:else}
+      <div class="attr"><span>Drag to rotate · scroll to zoom · right-drag to tilt · click a satellite to select
+        {#if selected !== null} · pink line = predicted track{/if}{#if history} · amber = stored samples{/if}</span>
+        {#if globeStats}<span>{globeStats.points} pts · {globeStats.fps.toFixed(0)} fps</span>{/if}</div>
+      {/if}
     </div>
-    <p class="small muted disclaimer">{#if mapStyle !== "none"}Map: the ground below each point of the sky at the
+    <p class="small muted disclaimer">{#if view === "globe"}Globe: dashed circle = ground area below the
+      {shellKm} km shell where satellites are above {skyState.min_elevation}°; the teal arrow is the dish boresight,
+      shown only when the dish reports it.{:else if mapStyle !== "none"}Map: the ground below each point of the sky at the
       Starlink shell height ({shellKm} km), so a satellite sits over the place it is flying above (lower satellites
       are slightly offset). Centre = your dish, rim = ~2500 km away.{/if}
       Exact SGP4 positions every second,
@@ -157,4 +231,8 @@
   .maprow { margin-bottom: 6px; gap: 4px; }
   .attr { font-size: 9px; color: var(--muted); margin-top: 2px; display: flex; justify-content: space-between; gap: 8px; }
   .maprow button { padding: 2px 8px; font-size: 11px; }
+  .sep { width: 10px; }
+  .globebar { gap: 6px; margin-bottom: 6px; }
+  .globebar input[type="range"] { flex: 1; min-width: 80px; max-width: 220px; }
+  .globebar button { padding: 2px 8px; font-size: 11px; }
 </style>

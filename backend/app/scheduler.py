@@ -17,6 +17,7 @@ import numpy as np
 from .collectors.base import Collector
 from .collectors.network import NetworkCollector
 from .collectors.starlink import StarlinkCollector
+from .collectors.throughput import ThroughputCollector
 from .collectors.weather import WeatherCollector
 from .config import Settings, data_dir
 from .database.database import Database
@@ -302,8 +303,9 @@ class RetentionCollector(Collector):
         return 3600
 
     async def collect(self):
-        days = self.ctx.settings.database.retention_days
-        self.ctx.repo.purge_older_than(time.time() - days * 86400)
+        db = self.ctx.settings.database
+        now = time.time()
+        self.ctx.repo.purge_older_than(now - db.retention_days * 86400, now - db.rollup_retention_days * 86400)
 
 
 # ---------------------------------------------------------------- lifecycle
@@ -313,7 +315,7 @@ class Scheduler:
         self.tasks: list[asyncio.Task] = []
         el = ElementsCollector(ctx)
         cols = [StarlinkCollector(ctx), el, PositionsCollector(ctx, el), SkyCollector(ctx, el),
-                NetworkCollector(ctx), WeatherCollector(ctx), RetentionCollector(ctx)]
+                NetworkCollector(ctx), ThroughputCollector(ctx), WeatherCollector(ctx), RetentionCollector(ctx)]
         ctx.collectors = {c.name: c for c in cols}
 
     async def start(self):

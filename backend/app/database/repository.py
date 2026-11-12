@@ -5,12 +5,12 @@ import json
 import time
 from typing import Iterable, Optional, Type
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import Integer, delete, func, select
 
 from ..metrics import Metric
 from .database import Database
-from .models import (DishEvent, DishMetric, NetworkMetric, SatelliteElement, SatellitePosition,
-                     SettingRow, WeatherMetric)
+from .models import (DishEvent, DishMetric, MetricRollup, NetworkMetric, SatelliteElement,
+                     SatellitePosition, SettingRow, WeatherMetric)
 
 METRIC_TABLES = {"dish": DishMetric, "network": NetworkMetric, "weather": WeatherMetric}
 
@@ -67,10 +67,27 @@ class Repository:
             await s.merge(SettingRow(key="config", value=settings_json, updated_ts=time.time()))
         self.db.write(w)
 
-    def purge_older_than(self, cutoff_ts: float) -> None:
+    def purge_older_than(self, cutoff_ts: float, rollup_cutoff_ts: Optional[float] = None) -> None:
+        """Aggregate numeric samples older than cutoff into hourly rollups, then delete them.
+        Only whole hours are aggregated (the cutoff is floored to the hour) so an hour is never
+        split between two rollup rows."""
+        cutoff_ts = cutoff_ts - cutoff_ts % 3600
+
         async def w(s):
+            for table, model in METRIC_TABLES.items():
+                hour = func.cast(model.ts / 3600, Integer) * 3600
+                q = (select(hour.label("h"), model.metric, model.source, model.unit, model.quality,
+                            func.count(), func.avg(model.value_num), func.min(model.value_num),
+                            func.max(model.value_num))
+                     .where(model.ts < cutoff_ts, model.value_num.is_not(None))
+                     .group_by("h", model.metric, model.source, model.unit, model.quality))
+                for h, metric, source, unit, quality, n, avg, mn, mx in (await s.execute(q)).all():
+                    s.add(MetricRollup(table=table, ts=float(h), metric=metric, source=source, unit=unit,
+                                       quality=quality, n=n, avg=avg, min=mn, max=mx))
             for model in (DishMetric, NetworkMetric, WeatherMetric, SatellitePosition, DishEvent):
                 await s.execute(delete(model).where(model.ts < cutoff_ts))
+            if rollup_cutoff_ts is not None:
+                await s.execute(delete(MetricRollup).where(MetricRollup.ts < rollup_cutoff_ts))
         self.db.write(w)
 
     # ---------------------------------------------------------- reads
@@ -83,15 +100,51 @@ class Repository:
 
     async def metric_history(self, table: str, metric: Optional[str], since: float, until: float,
                              limit: int = 5000) -> list[dict]:
+        """Detailed samples, preceded by hourly rollups for the part of the range that has
+        already been aggregated (those carry "aggregated": true and min/max/n)."""
         model = METRIC_TABLES[table]
+        rolled: list[dict] = []
+        async with self.db.session() as s:
+            first = (await s.execute(select(func.min(model.ts)))).scalar_one()
+            if first is None or since < first:
+                rq = select(MetricRollup).where(MetricRollup.table == table, MetricRollup.ts >= since - 3600,
+                                                MetricRollup.ts <= until)
+                if first is not None:
+                    rq = rq.where(MetricRollup.ts + 3600 <= first)
+                if metric:
+                    rq = rq.where(MetricRollup.metric == metric)
+                rows = (await s.execute(rq.order_by(MetricRollup.ts).limit(limit))).scalars().all()
+                rolled = [{"ts": r.ts + 1800, "metric": r.metric, "value": r.avg, "min": r.min, "max": r.max,
+                           "n": r.n, "unit": r.unit, "source": r.source, "quality": r.quality,
+                           "aggregated": True} for r in rows]
         q = select(model).where(model.ts >= since, model.ts <= until)
         if metric:
             q = q.where(model.metric == metric)
         q = q.order_by(model.ts.desc()).limit(limit)
         async with self.db.session() as s:
             rows = (await s.execute(q)).scalars().all()
-        return [{"ts": r.ts, "metric": r.metric, "value": r.value_text if r.value_text is not None else r.value_num,
-                 "unit": r.unit, "source": r.source, "quality": r.quality} for r in reversed(rows)]
+        return rolled + [{"ts": r.ts, "metric": r.metric,
+                          "value": r.value_text if r.value_text is not None else r.value_num,
+                          "unit": r.unit, "source": r.source, "quality": r.quality} for r in reversed(rows)]
+
+    async def positions_range(self) -> tuple[Optional[float], Optional[float], int]:
+        async with self.db.session() as s:
+            lo, hi, n = (await s.execute(select(func.min(SatellitePosition.ts), func.max(SatellitePosition.ts),
+                                                func.count(func.distinct(SatellitePosition.ts))))).one()
+        return lo, hi, n
+
+    async def positions_at(self, at: float, window: float) -> tuple[Optional[float], list[dict]]:
+        """The stored sample set closest to `at` (within +-window seconds)."""
+        async with self.db.session() as s:
+            ts = (await s.execute(select(SatellitePosition.ts)
+                                  .where(SatellitePosition.ts.between(at - window, at + window))
+                                  .order_by(func.abs(SatellitePosition.ts - at)).limit(1))).scalar_one_or_none()
+            if ts is None:
+                return None, []
+            rows = (await s.execute(select(SatellitePosition).where(SatellitePosition.ts == ts))).scalars().all()
+        return ts, [{"norad_id": r.norad_id, "azimuth_deg": r.azimuth_deg, "elevation_deg": r.elevation_deg,
+                     "range_km": r.range_km, "latitude": r.latitude, "longitude": r.longitude,
+                     "altitude_km": r.altitude_km, "quality": r.quality} for r in rows]
 
     async def events(self, since: float, until: float, limit: int = 500) -> list[dict]:
         q = (select(DishEvent).where(DishEvent.ts >= since, DishEvent.ts <= until)
@@ -107,6 +160,6 @@ class Repository:
             for name, model in (("dish_metrics", DishMetric), ("network_metrics", NetworkMetric),
                                 ("weather_metrics", WeatherMetric), ("dish_events", DishEvent),
                                 ("satellite_elements", SatelliteElement),
-                                ("satellite_positions", SatellitePosition)):
+                                ("satellite_positions", SatellitePosition), ("metric_rollups", MetricRollup)):
                 out[name] = (await s.execute(select(func.count()).select_from(model))).scalar_one()
         return out

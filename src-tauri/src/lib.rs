@@ -59,17 +59,33 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let backend = Backend::start();
+    let start_hidden = std::env::var("STARLINK_START_HIDDEN").is_ok() || std::env::args().any(|a| a == "--hidden");
     let app = tauri::Builder::default()
+        // One instance per user: launching again shows the running panel (or, with --quit,
+        // exits it cleanly) instead of starting a second backend on the same database.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if argv.iter().any(|a| a == "--quit") {
+                app.exit(0);
+            } else if !argv.iter().any(|a| a == "--hidden") {
+                panel::show(app);
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
-        .manage(backend.clone())
+        // "Start at login" (Settings): XDG autostart entry on Linux, Run key on Windows; the
+        // login launch starts hidden in the tray with collectors running.
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .manage(Resize { last: Mutex::new(None) })
         .invoke_handler(tauri::generate_handler![backend_info, panel_hide, app_exit])
-        .setup(|app| {
+        .setup(move |app| {
             let handle = app.handle().clone();
+            if std::env::args().any(|a| a == "--quit") {
+                handle.exit(0); // --quit with no running instance: nothing to stop
+                return Ok(());
+            }
+            app.manage(Backend::start(app.path().resource_dir().ok()));
             panel::load_width(&handle);
             build_tray(&handle)?;
-            if std::env::var("STARLINK_START_HIDDEN").is_err() {
+            if !start_hidden {
                 panel::show(&handle);
             }
             Ok(())
@@ -109,9 +125,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
-    app.run(move |_app, ev| {
+    app.run(|app, ev| {
         if let RunEvent::Exit = ev {
-            backend.shutdown(); // graceful: backend flushes pending database writes
+            if let Some(b) = app.try_state::<Backend>() {
+                b.shutdown(); // graceful: backend flushes pending database writes
+            }
         }
     });
 }
