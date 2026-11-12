@@ -11,6 +11,13 @@ if (-not (Test-Path backend\.venv\Scripts\python.exe)) { py -3.12 -m venv backen
 $py = "backend\.venv\Scripts\python.exe"
 & $py -m pip install -q -r backend\requirements.txt "pyinstaller>=6.10"; Check "pip install"
 
+# gRPC bindings from proto/device.proto (generated files are not committed)
+& $py -m grpc_tools.protoc -I proto --python_out=backend\app\generated --pyi_out=backend\app\generated `
+    --grpc_python_out=backend\app\generated proto\device.proto; Check "protoc"
+$g = "backend\app\generated\device_pb2_grpc.py"
+(Get-Content $g) -replace '^import device_pb2 as device__pb2', 'from . import device_pb2 as device__pb2' | Set-Content $g
+if (-not (Test-Path backend\app\generated\__init__.py)) { New-Item backend\app\generated\__init__.py | Out-Null }
+
 # 2. PyInstaller onedir sidecar -> src-tauri\binaries\starlink-backend\
 Push-Location backend
 Remove-Item -Recurse -Force build, dist -ErrorAction SilentlyContinue

@@ -11,6 +11,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../backend"
 PY=.venv/bin/python
 $PY -m pip install -q "pyinstaller>=6.10"
+../scripts/generate-protobuf.sh >/dev/null       # bindings are not committed
 rm -rf build dist
 $PY -m PyInstaller --noconfirm --clean --onedir --name starlink-backend \
   --paths . \
