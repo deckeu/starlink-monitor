@@ -16,6 +16,13 @@ export interface Metric {
 export interface Envelope<T = any> { topic: string; ts: number; data: T }
 
 let conn: Promise<{ base: string; token: string }> | null = null;
+/** Last reason the backend could not be reached (shown in the panel); "" when connected. */
+export const connState = { error: "", listeners: new Set<(e: string) => void>() };
+function setConnError(e: string) {
+  if (e === connState.error) return;
+  connState.error = e;
+  for (const f of connState.listeners) f(e);
+}
 
 export function connection() {
   if (!conn) {
@@ -70,11 +77,14 @@ export function openTelemetry(onMessage: (m: Envelope) => void, onState: (open: 
     try {
       const { base, token } = await connection();
       ws = new WebSocket(base.replace("http", "ws") + `/ws/telemetry?token=${encodeURIComponent(token)}`);
-      ws.onopen = () => { delay = 1000; onState(true); onOpen?.((m) => ws?.send(JSON.stringify(m))); };
+      ws.onopen = () => { delay = 1000; setConnError(""); onState(true); onOpen?.((m) => ws?.send(JSON.stringify(m))); };
       ws.onmessage = (e) => onMessage(JSON.parse(e.data));
       ws.onclose = () => { onState(false); conn = null; retry(); };
-      ws.onerror = () => ws?.close();
-    } catch {
+      ws.onerror = () => { setConnError(`cannot open the live connection to ${base}`); ws?.close(); };
+    } catch (e: any) {
+      const msg = typeof e === "string" ? e : e?.message ?? String(e);
+      setConnError(`backend not available: ${msg}`);
+      clientLog("error", `connection failed: ${msg}`);
       retry();
     }
   };

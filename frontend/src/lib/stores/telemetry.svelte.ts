@@ -1,10 +1,11 @@
 // Shared live state, fed by the telemetry WebSocket (Svelte 5 runes).
-import { openTelemetry, type Envelope, type Metric } from "../api/client";
+import { connState, openTelemetry, type Envelope, type Metric } from "../api/client";
 
 export interface Topic<T = any> { ts: number; data: T }
 
 class Telemetry {
   connected = $state(false);
+  connError = $state("");
   dish = $state<{ ts: number; metrics?: Record<string, Metric>; connected?: boolean; error?: string } | null>(null);
   network = $state<{ ts: number; metrics: Record<string, Metric> } | null>(null);
   weather = $state<{ ts: number; location: any; metrics: Record<string, Metric> } | null>(null);
@@ -24,6 +25,7 @@ class Telemetry {
 
   start() {
     if (this.conn) return;
+    connState.listeners.add((e) => (this.connError = e));
     this.conn = openTelemetry((m: Envelope) => this.handle(m), (open) => (this.connected = open),
       (send) => { for (const [topic, n] of this.topics) if (n > 0) send({ op: "subscribe", topic }); });
   }

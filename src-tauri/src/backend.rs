@@ -122,12 +122,12 @@ impl Backend {
                     }
                     g.restarts += 1;
                     g.last_error = Some(format!("backend exited: {status}"));
-                    eprintln!("[backend] exited unexpectedly ({status}); restarting");
+                    crate::applog!("[backend] exited unexpectedly ({status}); restarting");
                 }
                 Err(e) => {
                     let mut g = self.inner.0.lock().unwrap();
                     g.last_error = Some(format!("cannot start backend: {e}"));
-                    eprintln!("[backend] cannot start: {e}");
+                    crate::applog!("[backend] cannot start: {e}");
                 }
             }
             if started.elapsed() > Duration::from_secs(60) {
@@ -141,6 +141,7 @@ impl Backend {
     /// Start one backend process; returns a closure that blocks until it exits.
     fn spawn_once(&self) -> std::io::Result<Box<dyn FnMut() -> String>> {
         let mut cmd = backend_command(self.resource_dir.clone());
+        crate::applog!("[backend] starting: {:?} (cwd {:?})", cmd.get_program(), cmd.get_current_dir());
         cmd.env("STARLINK_MONITOR_TOKEN", &self.token)
             .env("STARLINK_MONITOR_PARENT_PID", std::process::id().to_string())
             .stdin(Stdio::null())
@@ -177,11 +178,11 @@ impl Backend {
                             g.info = Some(BackendInfo { port: port as u16, token: me.token.clone(), restarts: g.restarts });
                             g.last_error = None;
                             cv.notify_all();
-                            eprintln!("[backend] ready on 127.0.0.1:{port} (pid {pid})");
+                            crate::applog!("[backend] ready on 127.0.0.1:{port} (pid {pid})");
                         }
                     }
                 } else {
-                    println!("[backend] {line}");
+                    crate::applog!("[backend:stdout] {line}");
                 }
             }
         })?;
@@ -277,12 +278,12 @@ impl Backend {
         let deadline = Instant::now() + Duration::from_secs(8);
         while Instant::now() < deadline {
             if let Ok(Some(_)) = child.try_wait() {
-                eprintln!("[backend] stopped cleanly");
+                crate::applog!("[backend] stopped cleanly");
                 return;
             }
             thread::sleep(Duration::from_millis(100));
         }
-        eprintln!("[backend] did not stop in time; killing");
+        crate::applog!("[backend] did not stop in time; killing");
         let _ = child.kill();
         let _ = child.wait();
     }

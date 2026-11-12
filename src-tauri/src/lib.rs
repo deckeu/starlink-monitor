@@ -1,3 +1,4 @@
+mod applog;
 mod backend;
 mod panel;
 
@@ -92,7 +93,7 @@ fn watch_updates(app: AppHandle) {
                 if let Some(st) = app.try_state::<TrayStatus>() {
                     let _ = st.0.set_text(if pending { format!("⚠ {label}") } else { label.clone() });
                 }
-                eprintln!("[tray] update badge: {} ({label})", if pending { "PENDING" } else { "normal" });
+                applog!("[tray] update badge: {} ({label})", if pending { "PENDING" } else { "normal" });
                 shown = Some((pending, label));
             }
             std::thread::sleep(Duration::from_secs(15));
@@ -102,6 +103,8 @@ fn watch_updates(app: AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    applog::init();
+    applog!("[shell] Starlink Monitor {} starting ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
     let start_hidden = std::env::var("STARLINK_START_HIDDEN").is_ok() || std::env::args().any(|a| a == "--hidden");
     let app = tauri::Builder::default()
         // One instance per user: launching again shows the running panel (or, with --quit,

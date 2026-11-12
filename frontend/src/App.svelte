@@ -23,6 +23,7 @@
     return () => window.removeEventListener("keydown", key);
   });
 
+  const isWin = navigator.userAgent.includes("Windows");
   const hide = () => (isTauri() ? invoke("panel_hide") : undefined);
   const exitApp = () => { if (confirm("Exit Starlink Monitor? Monitoring stops until it is started again.")) invoke("app_exit"); };
   // drag the left edge to resize horizontally (the right edge stays docked to the screen edge)
@@ -45,6 +46,9 @@
       <button class:active={page === p} onclick={() => (page = p as Page)}>{p}</button>
     {/each}
   </nav>
+  {#if !t.connected && t.connError}
+    <div class="connerr">⚠ {t.connError}<br /><span>The panel keeps retrying. Logs: <code>{isWin ? "%LOCALAPPDATA%\\starlink-monitor\\logs" : "~/.local/share/starlink-monitor/logs"}</code> (shell.log, backend.log)</span></div>
+  {/if}
   <main><Current /></main>
 </div>
 
@@ -59,5 +63,7 @@
   nav { display: flex; gap: 2px; padding: 0 14px 8px 16px; }
   nav button { flex: 1; font-size: 12px; font-weight: 600; padding: 5px 0; }
   nav button.active { background: var(--teal); color: var(--bg); }
+  .connerr { margin: 0 14px 8px 16px; padding: 8px 10px; border-radius: 4px; background: #3a2a10; color: var(--amber); font-size: 12px; }
+  .connerr span { color: var(--muted); font-size: 11px; }
   main { flex: 1; overflow-y: auto; padding: 0 14px 16px 16px; }
 </style>
