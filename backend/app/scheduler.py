@@ -360,5 +360,6 @@ class Scheduler:
         await asyncio.gather(*self.tasks, return_exceptions=True)
         dish = self.ctx.collectors.get("dish")
         if dish is not None:
+            dish._stop_fast()                           # fast-mode poll thread + diagnostics loop
             await dish.diag.close()
         self.ctx.event("backend", "diagnostic", "info", "Backend stopped")

@@ -424,3 +424,15 @@ def test_update_pending_endpoint_and_sticky_sound(tmp_path, monkeypatch):
                 break
             _t.sleep(0.05)
         assert calls == [(True, True)]
+
+
+def test_dish_fast_mode_switch():
+    from types import SimpleNamespace
+    from app.collectors.starlink import StarlinkCollector
+    c = StarlinkCollector.__new__(StarlinkCollector)
+    for poll, ext, fast, interval in ((5, True, False, 5), (0.3, True, False, 0.3),
+                                      (0.2, True, True, 0), (0.01, True, True, 0), (0.01, False, False, 0.01)):
+        c.ctx = SimpleNamespace(settings=SimpleNamespace(dish=SimpleNamespace(
+            poll_interval_seconds=poll, extended_status=ext, host="h", port=1, timeout_seconds=4)))
+        assert c.fast() is fast and c.interval() == interval, (poll, ext)
+        assert c.retry_interval() >= 0.5

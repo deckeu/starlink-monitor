@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 import time
 from typing import Any, Optional
 
@@ -176,6 +177,95 @@ class StatusAdapter:
         return out
 
 
+class StatusPipeline:
+    """Fast mode: fires get_status every `period` seconds WITHOUT waiting for answers (requests
+    are pipelined over one HTTP/2 connection; at most MAX_IN_FLIGHT outstanding) and keeps the
+    newest answer. Runs in its own thread with the blocking gRPC client; `event` (asyncio) is set
+    on each new answer."""
+    MAX_IN_FLIGHT = 64
+
+    def __init__(self, target: str, loop: asyncio.AbstractEventLoop):
+        self.target, self.loop = target, loop
+        self.period = 0.25
+        self.event = asyncio.Event()
+        self.lock = threading.Lock()
+        self._latest: tuple[float, Optional[dict]] = (0.0, None)
+        self._inflight = 0
+        self.sent = self.ok = self.err = 0
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self):
+        self._thread = threading.Thread(target=self._run, name="dish-fast-poll", daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def latest(self) -> tuple[float, Optional[dict]]:
+        with self.lock:
+            return self._latest
+
+    def _run(self):
+        import starlink_grpc as sg
+        ctx = None
+        while not self._stop.is_set():
+            try:
+                if ctx is None:
+                    ctx = sg.ChannelContext(target=self.target)
+                    sg.get_status(ctx)                   # resolves the protocol (reflection)
+                    stub, req = sg.DeviceStub(ctx.channel), sg.Request(get_status={})
+                t0, n = time.perf_counter(), 0
+                while not self._stop.is_set():
+                    n += 1
+                    nxt = t0 + n * self.period
+                    with self.lock:
+                        busy = self._inflight >= self.MAX_IN_FLIGHT
+                    if not busy:
+                        sent_at = time.time()
+                        fut = stub.Handle.future(req, timeout=5)
+                        with self.lock:
+                            self._inflight += 1
+                            self.sent += 1
+                        fut.add_done_callback(lambda f, s=sent_at: self._done(f, s))
+                    delay = nxt - time.perf_counter()
+                    if delay > 0:
+                        time.sleep(delay)
+                    elif delay < -0.25:                  # fell far behind: resync
+                        t0, n = time.perf_counter(), 0
+            except Exception:  # noqa: BLE001
+                try:
+                    ctx and ctx.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                ctx = None
+                self._stop.wait(0.5)
+        try:
+            ctx and ctx.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _done(self, fut, sent_at: float):
+        with self.lock:
+            self._inflight -= 1
+        try:
+            d = MessageToDict(fut.result().dish_get_status, preserving_proto_field_name=True,
+                              always_print_fields_with_no_presence=True)
+        except Exception:  # noqa: BLE001
+            with self.lock:
+                self.err += 1
+            return
+        with self.lock:
+            self.ok += 1
+            if sent_at <= self._latest[0]:              # an older request answered late
+                return
+            self._latest = (sent_at, d)
+        try:
+            self.loop.call_soon_threadsafe(self.event.set)
+        except RuntimeError:                             # loop closed (shutdown)
+            pass
+
+
 class StarlinkCollector(Collector):
     name = "dish"
 
@@ -188,9 +278,27 @@ class StarlinkCollector(Collector):
         self.connected: Optional[bool] = None
         self._last_persist = 0.0
         self._prev: dict[str, Any] = {}
+        self._pipe: Optional["StatusPipeline"] = None          # fast mode only
+        self._diag_task: Optional[asyncio.Task] = None
+        self._diag: Optional[tuple[float, dict]] = None
+        self._diag_err: Optional[BaseException] = None
+
+    # Below this poll interval a request/answer loop cannot keep up (the dish needs ~0.24 s per
+    # get_status answer), so the collector switches to "fast mode": get_status requests are fired
+    # every poll interval without waiting for answers (pipelined over one HTTP/2 connection, like
+    # the calibration feed) and every answer is published; get_diagnostics (versions, alerts,
+    # aim - slow-changing) keeps running back-to-back in parallel.
+    FAST_BELOW_S = 0.25
+
+    def fast(self) -> bool:
+        cfg = self.ctx.settings.dish
+        return cfg.extended_status and cfg.poll_interval_seconds < self.FAST_BELOW_S
 
     def interval(self):
-        return self.ctx.settings.dish.poll_interval_seconds
+        return 0 if self.fast() else self.ctx.settings.dish.poll_interval_seconds
+
+    def retry_interval(self):
+        return max(0.5, self.ctx.settings.dish.poll_interval_seconds)
 
     def timeout(self):
         return self.ctx.settings.dish.timeout_seconds * 2 + 1
@@ -200,6 +308,9 @@ class StarlinkCollector(Collector):
         return f"{d.host}:{d.port}"
 
     async def collect(self):
+        if self.fast():
+            return await self._collect_fast()
+        self._stop_fast()
         cfg = self.ctx.settings.dish
         ts = time.time()
         # both RPCs in parallel: the dish answers each in ~0.15-0.25 s, so one after the other
@@ -215,33 +326,88 @@ class StarlinkCollector(Collector):
             self._set_connected(False, e)
             raise
         self._set_connected(True)
-        self.raw["diagnostics"] = {"ts": ts, "response": diag}
-        metrics = self.diag.normalize(diag, ts)
-
+        st, st_err = None, None
         if st_task:
             try:
                 st = await st_task
-                self.raw["status"] = {"ts": ts, "response": st}
-                metrics += self.status.normalize(st, ts)
-                try:
-                    outlook = self.ctx.updates.check(st, ts)
-                    self.ctx.state["update"] = outlook
-                    if outlook and outlook.get("reboot_at"):
-                        q = "observed" if outlook["reboot_source"] == "scheduled" else "predicted"
-                        metrics.append(Metric("software_update.reboot_at", outlook["reboot_at"], "unix",
-                                              SRC_STATUS if q == "observed" else "calculated from dish reboot hour",
-                                              q, ts))
-                except Exception as e:  # noqa: BLE001 - notifications never break polling
-                    import logging
-                    logging.getLogger("notify").warning("update watcher failed: %s", e)
-                self.status_health.update(status="ok", last_error=None, last_success=ts)
             except Exception as e:  # independent adapter: never fails the diagnostics poll
-                if self.status_health["status"] != "failing":
-                    self.ctx.event(self.name, "collector", "warning",
-                                   f"get_status adapter failing: {type(e).__name__}: {e}"[:300])
-                self.status_health.update(status="failing", last_error=f"{type(e).__name__}: {e}"[:300])
-        else:
+                st_err = e
+        self._publish(ts, diag, ts, st, st_err, status_enabled=cfg.extended_status)
+
+    # ------------------------------------------------------------------ fast mode
+    async def _collect_fast(self):
+        cfg = self.ctx.settings.dish
+        if self._pipe is None or self._pipe.target != self.target():
+            self._stop_fast()
+            self._pipe = StatusPipeline(self.target(), asyncio.get_running_loop())
+            self._pipe.start()
+        self._pipe.period = cfg.poll_interval_seconds
+        if self._diag_task is None or self._diag_task.done():
+            self._diag_task = asyncio.create_task(self._diag_loop())
+        try:
+            await asyncio.wait_for(self._pipe.event.wait(), timeout=cfg.timeout_seconds)
+        except asyncio.TimeoutError:
+            raise TimeoutError(f"no get_status answer within {cfg.timeout_seconds} s (fast mode)") from None
+        self._pipe.event.clear()
+        st_ts, st = self._pipe.latest()
+        if self._diag is None:
+            if self._diag_err is not None:
+                raise self._diag_err
+            return                                  # first diagnostics answer not in yet
+        diag_ts, diag = self._diag
+        self._publish(st_ts, diag, diag_ts, st, None, status_enabled=True)
+
+    async def _diag_loop(self):
+        cfg = self.ctx.settings.dish
+        while self.fast():
+            try:
+                d = await self.diag.call(self.target(), cfg.timeout_seconds)
+                self._diag, self._diag_err = (time.time(), d), None
+                self._set_connected(True)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                await self.diag.close()
+                self._diag, self._diag_err = None, e
+                self._set_connected(False, e)
+                await asyncio.sleep(1)
+
+    def _stop_fast(self):
+        if self._pipe is not None:
+            self._pipe.stop()
+            self._pipe = None
+        if self._diag_task is not None:
+            self._diag_task.cancel()
+            self._diag_task = None
+        self._diag = self._diag_err = None
+
+    # ------------------------------------------------------------------ shared
+    def _publish(self, ts: float, diag: dict, diag_ts: float, st: Optional[dict], st_err, status_enabled: bool):
+        cfg = self.ctx.settings.dish
+        self.raw["diagnostics"] = {"ts": diag_ts, "response": diag}
+        metrics = self.diag.normalize(diag, diag_ts)
+        if not status_enabled:
             self.status_health.update(status="disabled")
+        elif st is not None:
+            self.raw["status"] = {"ts": ts, "response": st}
+            metrics += self.status.normalize(st, ts)
+            try:
+                outlook = self.ctx.updates.check(st, ts)
+                self.ctx.state["update"] = outlook
+                if outlook and outlook.get("reboot_at"):
+                    q = "observed" if outlook["reboot_source"] == "scheduled" else "predicted"
+                    metrics.append(Metric("software_update.reboot_at", outlook["reboot_at"], "unix",
+                                          SRC_STATUS if q == "observed" else "calculated from dish reboot hour",
+                                          q, ts))
+            except Exception as e:  # noqa: BLE001 - notifications never break polling
+                import logging
+                logging.getLogger("notify").warning("update watcher failed: %s", e)
+            self.status_health.update(status="ok", last_error=None, last_success=ts)
+        elif st_err is not None:
+            if self.status_health["status"] != "failing":
+                self.ctx.event(self.name, "collector", "warning",
+                               f"get_status adapter failing: {type(st_err).__name__}: {st_err}"[:300])
+            self.status_health.update(status="failing", last_error=f"{type(st_err).__name__}: {st_err}"[:300])
 
         self._detect_events(metrics)
         self.ctx.state["dish"] = {"ts": ts, "metrics": {m.metric: m.to_dict() for m in metrics}}
@@ -254,6 +420,7 @@ class StarlinkCollector(Collector):
     async def on_failure(self, exc):
         self.ctx.hub.publish("dish", {"ts": time.time(), "connected": False,
                                       "error": self.health["last_error"]})
+
 
     def _set_connected(self, ok: bool, exc: Optional[BaseException] = None):
         if ok == self.connected:
