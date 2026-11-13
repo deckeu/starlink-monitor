@@ -71,7 +71,8 @@ def setup_logging():
     _ensure_std_streams()
     d = data_dir() / "logs"
     d.mkdir(parents=True, exist_ok=True)
-    handler = logging.handlers.RotatingFileHandler(d / "backend.log", maxBytes=2_000_000, backupCount=3)
+    handler = logging.handlers.RotatingFileHandler(d / "backend.log", maxBytes=2_000_000, backupCount=3,
+                                                   encoding="utf-8")   # Windows default (cp1252) can't write e.g. "⚠"
     stream = logging.StreamHandler(sys.stderr)
     for h in (handler, stream):
         h.addFilter(RedactTokens())

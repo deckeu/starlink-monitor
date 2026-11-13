@@ -244,7 +244,23 @@ def desktop(title: str, body: str, persistent: bool, sound: bool = True) -> None
 APP_ID = "space.lpenna.starlinkmonitor"     # tauri.conf.json "identifier"
 
 
+_TOAST_LOCK = threading.Lock()
+
+
 def _toast(title: str, body: str, persistent: bool, sound: bool = True) -> None:
+    """One toast at a time: Windows rejects two toasts of the same app shown at the same moment
+    from different processes (0x87AF0813 SQLITE_CONSTRAINT_UNIQUE in its notification store),
+    so serialize and retry once."""
+    with _TOAST_LOCK:
+        try:
+            _toast_once(title, body, persistent, sound)
+        except RuntimeError:
+            time.sleep(2)
+            _toast_once(title, body, persistent, sound)
+        time.sleep(1)
+
+
+def _toast_once(title: str, body: str, persistent: bool, sound: bool) -> None:
     import os
     # "reminder" toasts stay on screen until the user clicks (needs at least one button)
     scenario = ' scenario="reminder"' if persistent else ""
