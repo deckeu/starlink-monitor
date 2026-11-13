@@ -13,6 +13,7 @@ Only fields actually present in a response are normalized; anything else is repo
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from typing import Any, Optional
 
@@ -67,6 +68,12 @@ class DiagnosticsAdapter:
         for k, v in (d.get("alerts") or {}).items():
             out.append(M(f"alert.{k}", bool(v)))
         a = d.get("alignment_stats") or {}
+        fake = os.environ.get("STARLINK_MONITOR_TEST_BORESIGHT")
+        if fake:
+            # TEST ONLY (off-screen tests): pretend the dish points at "az,el" to check how the
+            # UI shows a badly aligned dish without touching the real one. Marked in the note.
+            az, el = (float(x) for x in fake.split(","))
+            a = {**a, "boresight_azimuth_deg": az, "boresight_elevation_deg": el}
         for k, unit in (("boresight_azimuth_deg", "deg"), ("boresight_elevation_deg", "deg"),
                         ("desired_boresight_azimuth_deg", "deg"),
                         ("desired_boresight_elevation_deg", "deg")):

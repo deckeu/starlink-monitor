@@ -10,6 +10,7 @@ export STARLINK_MONITOR_DATA_DIR="$OUT/data" STARLINK_MONITOR_CONFIG="$OUT/confi
 cp ~/.local/share/starlink-monitor/omm_cache.json "$OUT/data/" 2>/dev/null
 ln -sfn ~/.local/share/starlink-monitor/map_cache "$OUT/data/map_cache"
 grep -A4 '^\[location\]' ~/.config/starlink-monitor/config.toml > "$OUT/config.toml"
+printf '\n[notifications]\ndesktop = false\n' >> "$OUT/config.toml"     # never notify (or play sounds) from tests
 src-tauri/target/debug/starlink-monitor >"$OUT/app.log" 2>&1 &
 APP=$!
 for _ in $(seq 1 150); do win=$(xdotool search --name '^Starlink Monitor$' 2>/dev/null | head -1); [ -n "$win" ] && break; sleep 0.1; done
@@ -20,7 +21,7 @@ cpu() { local p=$(pgrep -P $APP -f WebKitWebProcess | head -1) q=$(pgrep -P $APP
   local a=$(awk '{print $14+$15}' /proc/$p/stat) qa=$(awk '{print $14+$15}' /proc/$q/stat); sleep 5
   local b=$(awk '{print $14+$15}' /proc/$p/stat) qb=$(awk '{print $14+$15}' /proc/$q/stat) hz=$(getconf CLK_TCK)
   awk -v a=$a -v b=$b -v qa=$qa -v qb=$qb -v hz=$hz 'BEGIN{printf "webview %.1f%%  backend %.1f%% of one core\n", (b-a)*100/5/hz, (qb-qa)*100/5/hz}'; }
-xdotool mousemove $((px + 203)) 55 click 1; sleep 3; shot sat
+xdotool mousemove $((px + 143)) 55 click 1; sleep 3; shot sat   # Satellites tab
 GX=${GLOBE_X:-62}; GY=${GLOBE_Y:-141}
 xdotool mousemove $((px - 20 + GX)) $GY click 1; sleep 15; shot globe1
 echo "--- globe: $(cpu)"

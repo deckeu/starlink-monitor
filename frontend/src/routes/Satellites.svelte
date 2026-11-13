@@ -143,7 +143,7 @@
           <div class="muted small">loading globe…</div>
         {:else}
           <GlobeC {sky} observer={skyState.observer} minElevation={skyState.min_elevation} {shellKm} {selected}
-                  {boresight} mapStyle={mapStyle === "none" ? "dark" : mapStyle}
+                  {boresight} {desired} mapStyle={mapStyle === "none" ? "dark" : mapStyle}
                   attribution={mapStyles[mapStyle === "none" ? "dark" : mapStyle]?.attribution ?? ""}
                   {showAll} {track} {history} onpick={pick} onstats={(s: any) => (globeStats = s)}
                   onerror={(m: string) => (m.startsWith("3-D") ? (globeErr = m) : (globeWarn = m))} />
@@ -165,8 +165,10 @@
       {/if}
     </div>
     <p class="small muted disclaimer">{#if view === "globe"}Globe: dashed circle = ground area below the
-      {shellKm} km shell where satellites are above {skyState.min_elevation}°; the teal arrow is the dish boresight,
-      shown only when the dish reports it.{:else if mapStyle !== "none"}Map: the ground below each point of the sky at the
+      {shellKm} km shell where satellites are above {skyState.min_elevation}°; the teal arrow runs from the dish to where it points
+      (its line of sight at the satellite shell) and the solid teal ring is the ground below its 110° field of view; the
+      transparent gold arrow and ring are the same for the desired aim. The farther apart they are, the worse the alignment.
+      Shown only when the dish reports its aim.{:else if mapStyle !== "none"}Map: the ground below each point of the sky at the
       Starlink shell height ({shellKm} km), so a satellite sits over the place it is flying above (lower satellites
       are slightly offset). Centre = your dish, rim = ~2500 km away.{/if}
       Exact SGP4 positions every second,

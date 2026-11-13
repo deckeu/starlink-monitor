@@ -16,23 +16,25 @@
   } from "cesium";
   import { clientLog, connection } from "../api/client";
   import type { SkyInterpolator } from "../sky";
-  import { destination, enuDir, footprintRadiusKm } from "./geometry";
+  import { coneRim, destination, footprintRadiusKm, shellPoint } from "./geometry";
 
   type Obs = { latitude: number; longitude: number; altitude_m?: number | null };
-  let { sky, observer, minElevation = 10, shellKm = 550, selected = null, boresight = null,
+  let { sky, observer, minElevation = 10, shellKm = 550, selected = null, boresight = null, desired = null,
         mapStyle = "satellite", attribution = "", showAll = false, track = null, history = null,
         onpick, onstats, onerror }:
     { sky: SkyInterpolator; observer: Obs; minElevation?: number; shellKm?: number; selected?: number | null;
-      boresight?: { az: number; el: number } | null; mapStyle?: string; attribution?: string; showAll?: boolean;
+      boresight?: { az: number; el: number } | null; desired?: { az: number; el: number } | null; mapStyle?: string; attribution?: string; showAll?: boolean;
       track?: { samples: number[][] } | null;
       history?: { ts: number; satellites: { norad_id: number; latitude: number; longitude: number; altitude_km: number }[] } | null;
       onpick?: (norad: number) => void; onstats?: (s: { fps: number; points: number; renderer: string }) => void;
       onerror?: (msg: string) => void } = $props();
 
+  const FOV_HALF_DEG = 55;                      // SpaceX spec sheet: Standard dish field of view 110 deg
   const GLOBE_FPS = 30;                         // satellites move < 1 px/frame at globe scale
   const C = { sat: Color.fromCssColorString("#6cb6ff"), sel: Color.fromCssColorString("#ff69b4"),
               all: Color.fromCssColorString("#8b949e").withAlpha(0.55), dish: Color.fromCssColorString("#39c5bb"),
-              hist: Color.fromCssColorString("#f0b429"), mask: Color.fromCssColorString("#39c5bb").withAlpha(0.8) };
+              hist: Color.fromCssColorString("#f0b429"), mask: Color.fromCssColorString("#39c5bb").withAlpha(0.8) ,
+              want: Color.fromCssColorString("#f0b429").withAlpha(0.35) };
 
   let el: HTMLDivElement, credits: HTMLDivElement;
   let widget: CesiumWidget | null = null;
@@ -43,7 +45,7 @@
   let lines: PolylineCollection, labels: LabelCollection;
   const livePts = new Map<number, PointPrimitive>();
   let enu2ecef = new Matrix4();
-  let footprint: any = null, trackLine: any = null, losLine: any = null, boreLine: any = null;
+  let footprint: any = null, trackLine: any = null, losLine: any = null, boreLine: any = null, wantLine: any = null, boreFov: any = null, wantFov: any = null;
   const scratch = new Cartesian3();
 
   function imagery(style: string) {
@@ -153,16 +155,46 @@
     widget.scene.requestRender();
   });
 
-  // ---- dish orientation: only when the dish actually reports it (observed)
-  $effect(() => {
-    boresight;
-    if (!ready || !widget) return;
-    if (boreLine) { lines.remove(boreLine); boreLine = null; }
-    if (boresight) {
-      const [e, n, u] = enuDir(boresight.az, boresight.el);
-      const end = enuToCart(e * 800, n * 800, u * 800, new Cartesian3());
-      boreLine = lines.add({ positions: [obsCart(), end], width: 3, material: Material.fromType("PolylineArrow", { color: C.dish }) });
+  // ---- dish aim, only when the dish reports it (observed). Arrows run from the dish to where
+  //      its line of sight crosses the satellite shell (visible at globe scale); the ring is the
+  //      ground below the part of the shell inside the dish's 110 deg field of view, so it moves
+  //      with the aim. Teal = actual, wide transparent gold = desired.
+  function aimArrow(aim: { az: number; el: number }) {
+    const [la, lo] = shellPoint(observer.latitude, observer.longitude, aim.az, aim.el, shellKm);
+    return [obsCart(), Cartesian3.fromDegrees(lo, la, shellKm * 1000)];
+  }
+  function fovRing(aim: { az: number; el: number }) {
+    const ring: number[] = [];
+    for (let p = 0; p <= 360; p += 4) {
+      const [az, el] = coneRim(aim.az, aim.el, FOV_HALF_DEG, p);
+      const [la, lo] = shellPoint(observer.latitude, observer.longitude, az, el, shellKm);
+      ring.push(lo, la);
     }
+    return Cartesian3.fromDegreesArray(ring);
+  }
+  $effect(() => {
+    boresight; observer; shellKm;
+    if (!ready || !widget) return;
+    for (const l of [boreLine, boreFov]) if (l) lines.remove(l);
+    boreLine = boreFov = null;
+    if (boresight) {
+      boreLine = lines.add({ positions: aimArrow(boresight), width: 4,
+                             material: Material.fromType("PolylineArrow", { color: C.dish }) });
+      boreFov = lines.add({ positions: fovRing(boresight), width: 2, material: Material.fromType("Color", { color: C.dish }) });
+    }
+    widget.scene.requestRender();
+  });
+  $effect(() => {
+    desired; observer; shellKm;
+    if (!ready || !widget) return;
+    for (const l of [wantLine, wantFov]) if (l) lines.remove(l);
+    wantLine = wantFov = null;
+    if (desired) {
+      wantLine = lines.add({ positions: aimArrow(desired), width: 12,
+                             material: Material.fromType("PolylineArrow", { color: C.want }) });
+      wantFov = lines.add({ positions: fovRing(desired), width: 6, material: Material.fromType("Color", { color: C.want }) });
+    }
+    widget.scene.requestRender();
   });
 
   // ---- history scrubber: stored calculated samples replace the live points

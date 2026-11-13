@@ -8,7 +8,7 @@ OUT=${1:-$TMPDIR/settings-test}; rm -rf "$OUT"; mkdir -p "$OUT/data"
 cd "$(dirname "$0")/.."
 export STARLINK_MONITOR_DATA_DIR="$OUT/data" STARLINK_MONITOR_CONFIG="$OUT/config.toml" XDG_CONFIG_HOME="$OUT/xdg" XDG_DATA_HOME="$OUT/xdgdata"
 cp ~/.local/share/starlink-monitor/omm_cache.json "$OUT/data/" 2>/dev/null
-printf '[location]\nsource = "manual"\nlatitude = 45.0\nlongitude = 10.0\naltitude_m = 100.0\n' > "$OUT/config.toml"
+printf '[location]\nsource = "manual"\nlatitude = 45.0\nlongitude = 10.0\naltitude_m = 100.0\n\n[notifications]\ndesktop = false\n' > "$OUT/config.toml"   # never notify from tests
 src-tauri/target/debug/starlink-monitor >"$OUT/app.log" 2>&1 &
 APP=$!
 for _ in $(seq 1 150); do win=$(xdotool search --name '^Starlink Monitor$' 2>/dev/null | head -1); [ -n "$win" ] && break; sleep 0.1; done
