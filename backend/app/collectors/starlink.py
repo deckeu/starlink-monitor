@@ -202,9 +202,15 @@ class StarlinkCollector(Collector):
     async def collect(self):
         cfg = self.ctx.settings.dish
         ts = time.time()
+        # both RPCs in parallel: the dish answers each in ~0.15-0.25 s, so one after the other
+        # capped the poll rate at ~2.5/s whatever poll_interval_seconds says
+        st_task = (asyncio.create_task(self.status.call(self.target(), cfg.timeout_seconds))
+                   if cfg.extended_status else None)
         try:
             diag = await self.diag.call(self.target(), cfg.timeout_seconds)
         except Exception as e:
+            if st_task:
+                st_task.cancel()
             await self.diag.close()
             self._set_connected(False, e)
             raise
@@ -212,9 +218,9 @@ class StarlinkCollector(Collector):
         self.raw["diagnostics"] = {"ts": ts, "response": diag}
         metrics = self.diag.normalize(diag, ts)
 
-        if cfg.extended_status:
+        if st_task:
             try:
-                st = await self.status.call(self.target(), cfg.timeout_seconds)
+                st = await st_task
                 self.raw["status"] = {"ts": ts, "response": st}
                 metrics += self.status.normalize(st, ts)
                 try:

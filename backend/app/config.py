@@ -57,7 +57,7 @@ class ApplicationCfg(BaseModel):
 class DishCfg(BaseModel):
     host: str = "192.168.100.1"
     port: int = Field(9200, ge=1, le=65535)
-    poll_interval_seconds: float = Field(5, ge=1, le=3600)
+    poll_interval_seconds: float = Field(5, ge=0.01, le=3600)   # 0.01 s = as fast as the dish answers
     persist_interval_seconds: float = Field(30, ge=1, le=3600)
     timeout_seconds: float = Field(4, ge=0.5, le=60)
     extended_status: bool = True

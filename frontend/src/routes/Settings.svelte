@@ -43,7 +43,7 @@
       if (lo === null || isNaN(lo) || lo < -180 || lo > 180) e.longitude = "longitude must be between -180 and 180";
       if (al !== null && (isNaN(al) || al < -500 || al > 9000)) e.altitude = "altitude must be between -500 and 9000 m";
     }
-    for (const [k, v, lo, hi] of [["dish", s.dish.poll_interval_seconds, 1, 3600], ["network", s.network.poll_interval_seconds, 1, 3600],
+    for (const [k, v, lo, hi] of [["dish", s.dish.poll_interval_seconds, 0.01, 3600], ["network", s.network.poll_interval_seconds, 1, 3600],
                                   ["weather", s.weather.refresh_interval_minutes, 5, 1440], ["retention", s.database.retention_days, 1, 3650],
                                   ["aggregates", s.database.rollup_retention_days, 1, 36500],
                                   ["throughput interval", s.network.throughput_interval_hours, 1, 168],
@@ -106,7 +106,7 @@
   <div class="card grid3">
     <label>Host<input bind:value={s.dish.host} /></label>
     <label>Port<input type="number" bind:value={s.dish.port} /></label>
-    <label>Poll every (s)<input type="number" bind:value={s.dish.poll_interval_seconds} /></label>
+    <label>Poll every (s)<input type="number" min="0.01" step="0.01" bind:value={s.dish.poll_interval_seconds} /></label>
     <label>Store every (s)<input type="number" bind:value={s.dish.persist_interval_seconds} /></label>
     <label class="check"><input type="checkbox" bind:checked={s.dish.extended_status} /> get_status adapter</label>
   </div>
