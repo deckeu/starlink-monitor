@@ -59,7 +59,12 @@
     if (view !== "calib") return;
     const on = (c: any) => {
       if (c.samples?.length) {
-        buf.push(...c.samples);
+        // keep the buffer in time order (a line drawn through out-of-order samples doubles back
+        // and leaves horizontal "strands")
+        for (const r of c.samples) {
+          if (!buf.length || r[0] >= buf[buf.length - 1][0]) buf.push(r);
+          else { let i = buf.length - 1; while (i > 0 && buf[i - 1][0] > r[0]) i--; buf.splice(i, 0, r); }
+        }
         const cut = Date.now() / 1000 - 310;
         if (buf.length && buf[0][0] < cut) buf = buf.filter((r) => r[0] >= cut);
       }
@@ -108,7 +113,7 @@
     <div class="row ranges">
       {#each CRANGES as [label, s]}<button class:primary={rangeS === s} onclick={() => (rangeS = s)}>{label}</button>{/each}
     </div>
-    <div class="card" style:padding="4px"><CalibCanvas samples={() => buf} {rangeS} {band} lagS={(stats?.lag_ms ?? 250) / 1000 + 0.05} /></div>
+    <div class="card" style:padding="4px"><CalibCanvas samples={() => buf} {rangeS} {band} lagS={0.12} /></div>
     <p class="small muted">
       {#if stats}Polling every 8 ms ({stats.sent_per_s ?? "…"} req/s); the dish refreshed its aim {stats.fresh_per_s ?? "…"}×/s;
         answer delay {stats.lag_ms ?? "…"} ms{#if stats.err} · {stats.err} errors{/if}.{:else}Connecting to the dish…{/if}

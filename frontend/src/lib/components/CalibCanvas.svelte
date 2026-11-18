@@ -3,7 +3,7 @@
   // (azimuth) and vertical aim (elevation) - over the selected window, each with the dish's
   // target (desired aim) and a golden "optimal" band around it. Samples arrive in ~20 batches/s
   // (only values the dish actually refreshed, ~40/s); drawn every display frame as straight
-  // segments between samples, shifted back by the measured answer delay so the line never jumps.
+  // segments between samples, shifted back by ~one batch (samples are stamped on arrival) so the line never jumps.
   import { onMount } from "svelte";
   import { axisDrag, dragTime, dragValue, type Range } from "../axisdrag";
 

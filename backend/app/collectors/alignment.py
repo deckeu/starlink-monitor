@@ -168,6 +168,10 @@ class Poller:
                 self.err += 1
             return
         lat = time.perf_counter() - p0
+        # Timestamp = arrival, not send time: pipelined answers come back in bursts and out of
+        # order (send times then ran up to ~0.2 s backwards and the plot drew horizontal
+        # "strands"); an answer holds the dish's estimate when it answered, i.e. ~arrival.
+        got_at = time.time()
         val = (a.boresight_azimuth_deg, a.boresight_elevation_deg)
         with self.lock:
             self.ok += 1
@@ -176,7 +180,9 @@ class Poller:
                 return
             self._last = val
             self.fresh_count += 1
-            self.fresh.append((round(sent_at, 4), round(val[0], 4), round(val[1], 4),
+            if self.fresh and got_at < self.fresh[-1][0]:  # callbacks may race by microseconds
+                got_at = self.fresh[-1][0]
+            self.fresh.append((round(got_at, 4), round(val[0], 4), round(val[1], 4),
                                round(a.desired_boresight_azimuth_deg, 4),
                                round(a.desired_boresight_elevation_deg, 4)))
 
