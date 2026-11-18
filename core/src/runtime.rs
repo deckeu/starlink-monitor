@@ -82,6 +82,9 @@ pub async fn start(token: String, port: u16) -> Result<Running> {
         tokio::spawn(crate::collectors::alignment::run_sampler(ctx.clone())),
         tokio::spawn(crate::collectors::alignment::run_calibration(ctx.clone())),
         tokio::spawn(retention(ctx.clone())),
+        tokio::spawn(crate::collectors::network::run_network(ctx.clone())),
+        tokio::spawn(crate::collectors::network::run_throughput(ctx.clone())),
+        tokio::spawn(crate::collectors::network::run_weather(ctx.clone())),
     ];
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let port = listener.local_addr()?.port();

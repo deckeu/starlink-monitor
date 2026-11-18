@@ -125,6 +125,23 @@ impl Db {
         });
     }
 
+    pub fn add_weather(&self, metrics: Vec<Metric>, lat: f64, lon: f64) {
+        if metrics.is_empty() { return; }
+        self.write(move |c| {
+            let mut st = c.prepare_cached("INSERT INTO weather_metrics (latitude, longitude, ts, source, metric, value_num, value_text, unit, quality) VALUES (?,?,?,?,?,?,?,?,?)")?;
+            for m in metrics {
+                let (num, text): (Option<f64>, Option<String>) = match &m.value {
+                    Value::Bool(b) => (Some(if *b { 1.0 } else { 0.0 }), None),
+                    Value::Number(n) => (n.as_f64(), None),
+                    Value::String(s) => (None, Some(s.clone())),
+                    _ => (None, None),
+                };
+                st.execute(params![lat, lon, m.ts, m.source, m.metric, num, text, m.unit, m.quality])?;
+            }
+            Ok(())
+        });
+    }
+
     pub fn add_event(&self, source: &str, kind: &str, severity: &str, message: &str, data: Option<Value>) -> Value {
         let ts = now();
         let ev = json!({"ts": ts, "source": source, "kind": kind, "severity": severity, "message": message, "data": data});
