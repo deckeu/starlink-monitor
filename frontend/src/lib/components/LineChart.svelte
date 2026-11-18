@@ -5,7 +5,7 @@
   import { LineChart } from "echarts/charts";
   import { GridComponent, TooltipComponent, LegendComponent } from "echarts/components";
   import { CanvasRenderer } from "echarts/renderers";
-  import { axisDrag, dragTime, dragValue, type Range } from "../axisdrag";
+  import { axisDrag, dragTime, dragValue, panRange, type Range } from "../axisdrag";
   echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]);
 
   let { series, unit = "", height = 160, digits = 1, scale = false, minSpan = 0 }:
@@ -25,12 +25,14 @@
     const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((x) => x >= raw) ?? raw;
     return { min: Math.floor(lo / step) * step, max: Math.ceil(hi / step) * step, interval: step };
   }
-  let el: HTMLDivElement, yAx: HTMLDivElement, xAx: HTMLDivElement;
+  let el: HTMLDivElement, yAx: HTMLDivElement, xAx: HTMLDivElement, plot: HTMLDivElement;
   let chart: echarts.ECharts | null = null;
   // manual axis ranges set by dragging the axis labels (null = automatic)
   // the time zoom keeps only the window length and stays pinned to the newest sample, so new
   // data keeps scrolling in (like TradingView's right edge)
   let yMan = $state<Range | null>(null), xSpan = $state<number | null>(null);
+  // panned back in time: fixed right edge (ms); null = follow the newest sample
+  let xEnd = $state<number | null>(null);
   const newest = () => Math.max(...series.map((s) => (s.data.length ? s.data[s.data.length - 1][0] : -Infinity)));
   const G = { left: 40, right: 10, bottom: 22 };
   const top = () => (series.length > 1 ? 24 : 10);
@@ -53,7 +55,7 @@
       legend: series.length > 1 ? { top: 0, textStyle: { color: "#8b949e", fontSize: 10 }, itemHeight: 6 } : undefined,
       tooltip: { trigger: "axis", backgroundColor: "#15181c", borderColor: "#2c3238", textStyle: { color: "#f2f4f5", fontSize: 11 },
                  valueFormatter: (v: any) => (v == null ? "–" : `${Number(v).toFixed(digits)} ${unit}`) },
-      xAxis: { type: "time", ...(xSpan && isFinite(newest()) ? { min: newest() - xSpan, max: newest() } : {}),
+      xAxis: { type: "time", ...(xSpan && isFinite(newest()) ? { min: (xEnd ?? newest()) - xSpan, max: xEnd ?? newest() } : {}),
                axisLabel: { color: "#8b949e", fontSize: 10, ...(xSpan ? { showMinLabel: false, showMaxLabel: false } : {}) }, axisLine: { lineStyle: { color: "#2c3238" } }, splitLine: { show: false } },
       yAxis: { type: "value", scale, ...(yMan ? { min: yMan.lo, max: yMan.hi } : yRange()),
                axisLabel: { color: "#8b949e", fontSize: 10,
@@ -79,9 +81,33 @@
     const offX = axisDrag(xAx, {
       begin: () => !!(x0 = shown("x")),
       move: (dx) => { if (x0) { const r = dragTime(x0, dx, 1000); xSpan = r.hi - r.lo; render(); } },
-      reset: () => { xSpan = null; render(); },
+      reset: () => { xSpan = null; xEnd = null; render(); },
     });
-    return () => { offY(); offX(); ro.disconnect(); chart?.dispose(); chart = null; };
+    // pan: drag inside the plot (the overlay passes hover through to ECharts for the tooltip)
+    let py0: Range | null = null, px0: Range | null = null;
+    const offP = axisDrag(plot, {
+      begin: () => { py0 = shown("y"); px0 = shown("x"); return !!(py0 && px0); },
+      move: (dx, dy) => {
+        if (!py0 || !px0 || !chart) return;
+        const w = chart.getWidth() - G.left - G.right, h = chart.getHeight() - top() - G.bottom;
+        yMan = panRange(py0, dy, h, 1);                              // drag down = see higher values
+        const x = panRange(px0, dx, w, -1);                          // drag right = go back in time
+        xSpan = x.hi - x.lo;
+        xEnd = x.hi >= newest() ? null : x.hi;                       // past the newest: follow again
+        render();
+      },
+      reset: () => { yMan = null; xSpan = null; xEnd = null; render(); },
+    });
+    // hovering the overlay must still show the ECharts tooltip: forward moves to the chart
+    const fwd = (e: PointerEvent) => {
+      if (e.buttons || !chart) return;
+      const r = el.getBoundingClientRect();
+      chart.dispatchAction({ type: "showTip", x: e.clientX - r.left, y: e.clientY - r.top });
+    };
+    const hide = () => chart?.dispatchAction({ type: "hideTip" });
+    plot.addEventListener("pointermove", fwd); plot.addEventListener("pointerleave", hide);
+    return () => { offY(); offX(); offP(); plot.removeEventListener("pointermove", fwd); plot.removeEventListener("pointerleave", hide);
+                   ro.disconnect(); chart?.dispose(); chart = null; };
   });
   $effect(() => { series; render(); });
 
@@ -96,17 +122,21 @@
 <div class="wrap" style:height="{height}px">
   <div bind:this={el} style:height="{height}px" class="chart"></div>
   <!-- drag zones over the axis labels (TradingView-style scaling); double-click = automatic -->
+  <div bind:this={plot} class="plot" style:top="{top()}px" style:bottom="{G.bottom}px" style:left="{G.left}px"
+       style:right="{G.right}px"></div>
   <div bind:this={yAx} class="yax" style:top="{top()}px" style:bottom="{G.bottom}px" style:width="{G.left}px"
        title="Drag up/down to scale · double-click for auto"></div>
   <div bind:this={xAx} class="xax" style:left="{G.left}px" style:right="{G.right}px" style:height="{G.bottom}px"
        title="Drag left/right to scale · double-click for auto"></div>
-  {#if yMan || xSpan}<button class="auto" onclick={() => { yMan = null; xSpan = null; render(); }}
+  {#if yMan || xSpan}<button class="auto" onclick={() => { yMan = null; xSpan = null; xEnd = null; render(); }}
     title="Back to automatic axis ranges">auto</button>{/if}
 </div>
 
 <style>
   .wrap { position: relative; width: 100%; }
   .chart { width: 100%; }
+  .plot { position: absolute; cursor: grab; touch-action: none; }
+  .plot:active { cursor: grabbing; }
   .yax { position: absolute; left: 0; cursor: ns-resize; touch-action: none; }
   .xax { position: absolute; bottom: 0; cursor: ew-resize; touch-action: none; }
   .auto { position: absolute; right: 12px; top: 0; font-size: 10px; padding: 0 6px; line-height: 16px;

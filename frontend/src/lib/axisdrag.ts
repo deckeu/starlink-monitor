@@ -3,6 +3,8 @@
 //                   middle of the visible range
 //   time (x) axis:  drag right = zoom in, drag left = zoom out; anchored at the right edge (newest)
 //   double-click an axis: back to automatic range
+//   drag inside the plot: pan (up/down moves the value range, left/right moves back/forward in
+//                   time); double-click inside the plot: everything back to automatic
 export type Range = { lo: number; hi: number };
 
 const PX_PER_E = 120;          // pixels of drag that scale the range by a factor of e (~2.7x)
@@ -41,4 +43,11 @@ export function axisDrag(el: HTMLElement, h: { begin: (e: PointerEvent) => boole
     el.removeEventListener("pointerdown", down); el.removeEventListener("pointermove", move);
     el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", up); el.removeEventListener("dblclick", dbl);
   };
+}
+
+/** Range moved by a drag of `dpx` px across a plot `sizePx` px long. `sign` = +1 when dragging
+ *  in the positive pixel direction should move the range towards higher values. */
+export function panRange(start: Range, dpx: number, sizePx: number, sign: 1 | -1): Range {
+  const d = sign * (dpx / Math.max(1, sizePx)) * (start.hi - start.lo);
+  return { lo: start.lo + d, hi: start.hi + d };
 }

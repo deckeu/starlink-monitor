@@ -2,7 +2,8 @@
 # Off-screen check of TradingView-style axis dragging (Alignment history charts + live calibration).
 #   scripts/headless-session.sh scripts/test-axisdrag-headless.sh OUTDIR
 # Screenshots: ad-0 (auto), ad-y (value axis dragged up = zoom in), ad-x (time axis dragged right =
-# zoom in), ad-reset (double-click both axes = auto again), ad-calib0 / ad-calib-y / ad-calib-x.
+# zoom in), ad-reset (double-click both axes = auto again), ad-pan / ad-pan-reset (drag inside
+# the plot), ad-calib0 / ad-calib-y / ad-calib-x / ad-calib-pan.
 # Coordinates are crop-relative (crop starts 20 px left of the panel); override with env vars.
 set -uo pipefail
 OUT=${1:-$TMPDIR/axisdrag-test}; mkdir -p "$OUT/data"
@@ -31,11 +32,15 @@ TX=${TAX_X:-300}; TY=${TAX_Y:-365}                    # HORIZONTAL AIM time labe
 drag $YX $Y1 $YX $((Y1 - 90)); shot ad-y
 drag $TX $TY $((TX + 120)) $TY; shot ad-x
 dbl $YX $Y1; dbl $TX $TY; shot ad-reset
+PX=${PLOT_X:-300}; PY=${PLOT_Y:-290}                  # inside the HORIZONTAL AIM plot
+drag $PX $PY $((PX + 100)) $((PY + 40)); shot ad-pan      # right = back in time, down = higher values
+dbl $PX $PY; shot ad-pan-reset
 
 xdotool mousemove "$(X ${CAL_X:-227})" ${CAL_Y:-90} click 1; sleep 6; shot ad-calib0
 CY=${CALY_Y:-300}; CX=${CALY_X:-60}                   # live calibration: first graph value labels
 drag $CX $CY $CX $((CY + 80)); sleep 0.5; shot ad-calib-y            # down = zoom out
 CTX=${CALT_X:-300}; CTY=${CALT_Y:-382}                # first graph time labels
 drag $CTX $CTY $((CTX - 120)) $CTY; sleep 0.5; shot ad-calib-x       # left = zoom out (longer window)
+drag 300 300 400 330; sleep 0.5; shot ad-calib-pan                    # pan back in time + values
 grep -iE 'frontend.*(error|warn)|Traceback' "$OUT/data/logs/backend.log" | head -5
 kill -TERM $APP; sleep 3

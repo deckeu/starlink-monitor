@@ -3,9 +3,9 @@
   // (azimuth) and vertical aim (elevation) - over the selected window, each with the dish's
   // target (desired aim) and a golden "optimal" band around it. Samples arrive in ~20 batches/s
   // (only values the dish actually refreshed, ~40/s); drawn every display frame as straight
-  // segments between samples, shifted back by ~one batch (samples are stamped on arrival) so the line never jumps.
+  // segments between samples, shifted back by the answer delay (samples carry their send time) so late answers land before they are drawn.
   import { onMount } from "svelte";
-  import { axisDrag, dragTime, dragValue, type Range } from "../axisdrag";
+  import { axisDrag, dragTime, dragValue, panRange, type Range } from "../axisdrag";
 
   let { samples, rangeS = 5, band = 1, lagS = 0.25 }:
     { samples: () => number[][]; rangeS?: number; band?: number; lagS?: number } = $props();
@@ -23,7 +23,9 @@
   const yMan: Record<number, Range | null> = {};
   let spanS = $state<number | null>(null);
   const MAX_SPAN_S = 300;                                 // the live buffer (Alignment.svelte) keeps ~5 min               // manual time window (s)
-  $effect(() => { rangeS; spanS = null; });              // a range button resets the time zoom
+  // panned back in time: fixed right edge (unix s); null = follow "now"
+  let endT = $state<number | null>(null);
+  $effect(() => { rangeS; spanS = null; endT = null; });  // a range button resets time zoom + pan
   // last drawn layout, CSS px, for hit-testing the axis zones
   let layout: { L: number; R: number; T: number; B: number }[] = [];
 
@@ -34,7 +36,9 @@
     g.clearRect(0, 0, W, H);
     const rows = samples();
     const win = spanS ?? rangeS;
-    const now = Date.now() / 1000 - lagS, t0 = now - win;
+    const live = Date.now() / 1000 - lagS;
+    if (endT !== null && endT >= live) endT = null;      // caught up with live: follow again
+    const now = endT ?? live, t0 = now - win;
     const gh = H / 2;
     GRAPHS.forEach((gr, i) => {
       const top = i * gh, L = 46 * dpr, R = W - 10 * dpr, T = top + 40 * dpr, B = top + gh - 22 * dpr;
@@ -80,7 +84,8 @@
       g.setLineDash([]); g.textAlign = "center"; g.textBaseline = "top";
       for (let j = 0; j <= 5; j++) {
         const s = win * (5 - j) / 5;
-        g.fillText(j === 5 ? "now" : s >= 60 ? `-${(s / 60).toFixed(s % 60 ? 1 : 0)} min` : `-${+s.toFixed(1)} s`,
+        const back = (endT !== null ? live - endT : 0) + s;
+        g.fillText(j === 5 && endT === null ? "now" : back >= 60 ? `-${+(back / 60).toFixed(1)} min` : `-${+back.toFixed(1)} s`,
                    L + ((R - L) * j) / 5, B + 5 * dpr);
       }
       // curve
@@ -131,20 +136,27 @@
         const l = layout[i];
         if (px < l.L && py >= l.T - 6 && py <= l.B + 6) return { kind: "y" as const, key: GRAPHS[i].key };
         if (px >= l.L && px <= l.R && py > l.B && py <= l.B + 22) return { kind: "x" as const, key: 0 };
+        if (px >= l.L && px <= l.R && py >= l.T && py <= l.B) return { kind: "pan" as const, key: GRAPHS[i].key, i };
       }
       return null;
     };
-    let z: ReturnType<typeof zone> = null, y0: Range | null = null, s0 = 0;
+    let z: ReturnType<typeof zone> = null, y0: Range | null = null, s0 = 0, e0 = 0;
     const off = axisDrag(canvas, {
       begin: (e) => {
         z = zone(e);
         if (!z) return false;
-        if (z.kind === "y") y0 = { ...(yMan[z.key] ?? scale[z.key]) };
-        else s0 = spanS ?? rangeS;
+        if (z.kind === "y" || z.kind === "pan") y0 = { ...(yMan[z.key] ?? scale[z.key]) };
+        s0 = spanS ?? rangeS;
+        e0 = endT ?? Date.now() / 1000 - lagS;
         return true;
       },
       move: (dx, dy) => {
         if (z?.kind === "y" && y0) yMan[z.key] = dragValue(y0, dy);
+        else if (z?.kind === "pan" && y0) {
+          const l = layout[z.i];
+          yMan[z.key] = panRange(y0, dy, l.B - l.T, 1);                   // drag down = higher values
+          endT = panRange({ lo: e0 - s0, hi: e0 }, dx, l.R - l.L, -1).hi;  // drag right = back in time
+        }
         else if (z?.kind === "x") {
           const r = dragTime({ lo: -s0, hi: 0 }, dx);
           spanS = Math.min(MAX_SPAN_S, Math.max(0.5, r.hi - r.lo));
@@ -153,14 +165,15 @@
       reset: (e) => {
         const zz = zone(e);
         if (zz?.kind === "y") yMan[zz.key] = null;
-        else if (zz?.kind === "x") spanS = null;
+        else if (zz?.kind === "x") { spanS = null; endT = null; }
+        else if (zz?.kind === "pan") { yMan[zz.key] = null; spanS = null; endT = null; }
       },
     });
     const hover = (e: PointerEvent) => {
       if (e.buttons) return;
       const zz = zone(e);
-      canvas.style.cursor = zz?.kind === "y" ? "ns-resize" : zz?.kind === "x" ? "ew-resize" : "";
-      canvas.title = zz ? `Drag to scale · double-click for auto` : "";
+      canvas.style.cursor = zz?.kind === "y" ? "ns-resize" : zz?.kind === "x" ? "ew-resize" : zz?.kind === "pan" ? "grab" : "";
+      canvas.title = zz?.kind === "y" || zz?.kind === "x" ? "Drag to scale · double-click for auto" : "";
     };
     canvas.addEventListener("pointermove", hover);
     let raf = 0;

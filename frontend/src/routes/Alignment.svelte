@@ -113,7 +113,7 @@
     <div class="row ranges">
       {#each CRANGES as [label, s]}<button class:primary={rangeS === s} onclick={() => (rangeS = s)}>{label}</button>{/each}
     </div>
-    <div class="card" style:padding="4px"><CalibCanvas samples={() => buf} {rangeS} {band} lagS={0.12} /></div>
+    <div class="card" style:padding="4px"><CalibCanvas samples={() => buf} {rangeS} {band} lagS={(stats?.lag_ms ?? 250) / 1000 + 0.05} /></div>
     <p class="small muted">
       {#if stats}Polling every 8 ms ({stats.sent_per_s ?? "…"} req/s); the dish refreshed its aim {stats.fresh_per_s ?? "…"}×/s;
         answer delay {stats.lag_ms ?? "…"} ms{#if stats.err} · {stats.err} errors{/if}.{:else}Connecting to the dish…{/if}
