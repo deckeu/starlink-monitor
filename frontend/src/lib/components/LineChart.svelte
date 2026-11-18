@@ -5,6 +5,7 @@
   import { LineChart } from "echarts/charts";
   import { GridComponent, TooltipComponent, LegendComponent } from "echarts/components";
   import { CanvasRenderer } from "echarts/renderers";
+  import { axisDrag, dragTime, dragValue, type Range } from "../axisdrag";
   echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]);
 
   let { series, unit = "", height = 160, digits = 1, scale = false, minSpan = 0 }:
@@ -24,19 +25,39 @@
     const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((x) => x >= raw) ?? raw;
     return { min: Math.floor(lo / step) * step, max: Math.ceil(hi / step) * step, interval: step };
   }
-  let el: HTMLDivElement;
+  let el: HTMLDivElement, yAx: HTMLDivElement, xAx: HTMLDivElement;
   let chart: echarts.ECharts | null = null;
+  // manual axis ranges set by dragging the axis labels (null = automatic)
+  // the time zoom keeps only the window length and stays pinned to the newest sample, so new
+  // data keeps scrolling in (like TradingView's right edge)
+  let yMan = $state<Range | null>(null), xSpan = $state<number | null>(null);
+  const newest = () => Math.max(...series.map((s) => (s.data.length ? s.data[s.data.length - 1][0] : -Infinity)));
+  const G = { left: 40, right: 10, bottom: 22 };
+  const top = () => (series.length > 1 ? 24 : 10);
+
+  /** Range currently shown on an axis (public API: pixel -> data at the grid edges). */
+  function shown(axis: "x" | "y"): Range | null {
+    if (!chart) return null;
+    const w = chart.getWidth(), h = chart.getHeight();
+    const a = chart.convertFromPixel({ gridIndex: 0 }, [G.left, h - G.bottom]) as number[];
+    const b = chart.convertFromPixel({ gridIndex: 0 }, [w - G.right, top()]) as number[];
+    if (!a || !b) return null;
+    return axis === "x" ? { lo: a[0], hi: b[0] } : { lo: a[1], hi: b[1] };
+  }
 
   function render() {
     if (!chart) return;
     chart.setOption({
       animation: false,
-      grid: { left: 40, right: 10, top: series.length > 1 ? 24 : 10, bottom: 22 },
+      grid: { left: G.left, right: G.right, top: top(), bottom: G.bottom },
       legend: series.length > 1 ? { top: 0, textStyle: { color: "#8b949e", fontSize: 10 }, itemHeight: 6 } : undefined,
       tooltip: { trigger: "axis", backgroundColor: "#15181c", borderColor: "#2c3238", textStyle: { color: "#f2f4f5", fontSize: 11 },
                  valueFormatter: (v: any) => (v == null ? "–" : `${Number(v).toFixed(digits)} ${unit}`) },
-      xAxis: { type: "time", axisLabel: { color: "#8b949e", fontSize: 10 }, axisLine: { lineStyle: { color: "#2c3238" } }, splitLine: { show: false } },
-      yAxis: { type: "value", scale, ...yRange(), axisLabel: { color: "#8b949e", fontSize: 10 }, splitLine: { lineStyle: { color: "#2c3238" } } },
+      xAxis: { type: "time", ...(xSpan && isFinite(newest()) ? { min: newest() - xSpan, max: newest() } : {}),
+               axisLabel: { color: "#8b949e", fontSize: 10, ...(xSpan ? { showMinLabel: false, showMaxLabel: false } : {}) }, axisLine: { lineStyle: { color: "#2c3238" } }, splitLine: { show: false } },
+      yAxis: { type: "value", scale, ...(yMan ? { min: yMan.lo, max: yMan.hi } : yRange()),
+               axisLabel: { color: "#8b949e", fontSize: 10,
+                            ...(yMan ? { formatter: (v: number) => fmt(v), showMinLabel: false, showMaxLabel: false } : {}) }, splitLine: { lineStyle: { color: "#2c3238" } } },
       series: series.map((s) => ({ name: s.name, type: "line", showSymbol: false, data: s.data, connectNulls: false,
                                    lineStyle: { width: 1.5, color: s.color, type: s.dashed ? "dashed" : "solid" },
                                    itemStyle: { color: s.color },
@@ -49,11 +70,45 @@
     const ro = new ResizeObserver(() => chart?.resize());
     ro.observe(el);
     render();
-    return () => { ro.disconnect(); chart?.dispose(); chart = null; };
+    let y0: Range | null = null, x0: Range | null = null;
+    const offY = axisDrag(yAx, {
+      begin: () => !!(y0 = yMan ?? shown("y")),
+      move: (_dx, dy) => { if (y0) { yMan = dragValue(y0, dy); render(); } },
+      reset: () => { yMan = null; render(); },
+    });
+    const offX = axisDrag(xAx, {
+      begin: () => !!(x0 = shown("x")),
+      move: (dx) => { if (x0) { const r = dragTime(x0, dx, 1000); xSpan = r.hi - r.lo; render(); } },
+      reset: () => { xSpan = null; render(); },
+    });
+    return () => { offY(); offX(); ro.disconnect(); chart?.dispose(); chart = null; };
   });
   $effect(() => { series; render(); });
+
+  // y labels: enough decimals for a zoomed-in range
+  function fmt(v: number) {
+    const r = yMan ? Math.abs(yMan.hi - yMan.lo) : 0;
+    const d = r && r < 10 ? Math.min(4, Math.max(0, Math.ceil(-Math.log10(r / 5)))) : 0;
+    return Number.isInteger(v) && !d ? String(v) : v.toFixed(d || (Math.abs(v) < 10 ? 1 : 0));
+  }
 </script>
 
-<div bind:this={el} style:height="{height}px" class="chart"></div>
+<div class="wrap" style:height="{height}px">
+  <div bind:this={el} style:height="{height}px" class="chart"></div>
+  <!-- drag zones over the axis labels (TradingView-style scaling); double-click = automatic -->
+  <div bind:this={yAx} class="yax" style:top="{top()}px" style:bottom="{G.bottom}px" style:width="{G.left}px"
+       title="Drag up/down to scale · double-click for auto"></div>
+  <div bind:this={xAx} class="xax" style:left="{G.left}px" style:right="{G.right}px" style:height="{G.bottom}px"
+       title="Drag left/right to scale · double-click for auto"></div>
+  {#if yMan || xSpan}<button class="auto" onclick={() => { yMan = null; xSpan = null; render(); }}
+    title="Back to automatic axis ranges">auto</button>{/if}
+</div>
 
-<style>.chart { width: 100%; }</style>
+<style>
+  .wrap { position: relative; width: 100%; }
+  .chart { width: 100%; }
+  .yax { position: absolute; left: 0; cursor: ns-resize; touch-action: none; }
+  .xax { position: absolute; bottom: 0; cursor: ew-resize; touch-action: none; }
+  .auto { position: absolute; right: 12px; top: 0; font-size: 10px; padding: 0 6px; line-height: 16px;
+          background: #2c3238; color: #f2f4f5; border: 0; border-radius: 3px; cursor: pointer; opacity: 0.85; }
+</style>

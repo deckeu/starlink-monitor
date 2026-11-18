@@ -5,6 +5,7 @@
   // (only values the dish actually refreshed, ~40/s); drawn every display frame as straight
   // segments between samples, shifted back by the measured answer delay so the line never jumps.
   import { onMount } from "svelte";
+  import { axisDrag, dragTime, dragValue, type Range } from "../axisdrag";
 
   let { samples, rangeS = 5, band = 1, lagS = 0.25 }:
     { samples: () => number[][]; rangeS?: number; band?: number; lagS?: number } = $props();
@@ -18,6 +19,13 @@
   let wrap: HTMLDivElement, canvas: HTMLCanvasElement;
   let W = 0, H = 0, dpr = 1;
   const scale: Record<number, { lo: number; hi: number }> = {};
+  // TradingView-style manual ranges from dragging the axis labels (null/absent = automatic)
+  const yMan: Record<number, Range | null> = {};
+  let spanS = $state<number | null>(null);
+  const MAX_SPAN_S = 300;                                 // the live buffer (Alignment.svelte) keeps ~5 min               // manual time window (s)
+  $effect(() => { rangeS; spanS = null; });              // a range button resets the time zoom
+  // last drawn layout, CSS px, for hit-testing the axis zones
+  let layout: { L: number; R: number; T: number; B: number }[] = [];
 
   function wrapAz(v: number, ref: number) { let d = v - ref; while (d > 180) d -= 360; while (d < -180) d += 360; return ref + d; }
 
@@ -25,10 +33,12 @@
     const g = canvas.getContext("2d")!;
     g.clearRect(0, 0, W, H);
     const rows = samples();
-    const now = Date.now() / 1000 - lagS, t0 = now - rangeS;
+    const win = spanS ?? rangeS;
+    const now = Date.now() / 1000 - lagS, t0 = now - win;
     const gh = H / 2;
     GRAPHS.forEach((gr, i) => {
       const top = i * gh, L = 46 * dpr, R = W - 10 * dpr, T = top + 40 * dpr, B = top + gh - 22 * dpr;
+      layout[i] = { L: L / dpr, R: R / dpr, T: T / dpr, B: B / dpr };
       g.fillStyle = C.card; g.fillRect(0, top + 2 * dpr, W, gh - 4 * dpr);
       const vis = rows.filter((r) => r[0] >= t0 - 1);
       const last = rows[rows.length - 1];
@@ -41,11 +51,11 @@
       if (!isFinite(lo)) { lo = 0; hi = MIN_SPAN; }
       const pad = (hi - lo) * 0.08;
       const want = { lo: lo - pad, hi: hi + pad }, cur = scale[gr.key] ?? want;
-      const k = 0.15;
-      scale[gr.key] = { lo: cur.lo + (want.lo - cur.lo) * k, hi: cur.hi + (want.hi - cur.hi) * k };
+      const k = 0.15, man = yMan[gr.key];
+      scale[gr.key] = man ? { ...man } : { lo: cur.lo + (want.lo - cur.lo) * k, hi: cur.hi + (want.hi - cur.hi) * k };
       const { lo: ylo, hi: yhi } = scale[gr.key];
       const y = (v: number) => B - ((v - ylo) / (yhi - ylo)) * (B - T);
-      const x = (t: number) => L + ((t - t0) / rangeS) * (R - L);
+      const x = (t: number) => L + ((t - t0) / win) * (R - L);
       // optimal band + target line
       if (target != null) {
         const yt = y(target + band), yb = y(target - band);
@@ -64,11 +74,12 @@
       for (let j = 0; j <= 2; j++) {
         const v = ylo + ((yhi - ylo) * (j + 0.5)) / 3, yy = y(v);
         g.beginPath(); g.moveTo(L, yy); g.lineTo(R, yy); g.stroke();
-        g.fillText(`${v.toFixed(1)}°`, L - 5 * dpr, yy);
+        const span = yhi - ylo, dd = span < 0.3 ? 3 : span < 3 ? 2 : 1;
+        g.fillText(`${v.toFixed(dd)}°`, L - 5 * dpr, yy);
       }
       g.setLineDash([]); g.textAlign = "center"; g.textBaseline = "top";
       for (let j = 0; j <= 5; j++) {
-        const s = rangeS * (5 - j) / 5;
+        const s = win * (5 - j) / 5;
         g.fillText(j === 5 ? "now" : s >= 60 ? `-${(s / 60).toFixed(s % 60 ? 1 : 0)} min` : `-${+s.toFixed(1)} s`,
                    L + ((R - L) * j) / 5, B + 5 * dpr);
       }
@@ -111,13 +122,54 @@
       canvas.style.width = `${wrap.clientWidth}px`; canvas.style.height = "380px";
     };
     const ro = new ResizeObserver(resize); ro.observe(wrap); resize();
+
+    // which axis zone is under the pointer: {kind:"y", key} over a graph's value labels,
+    // {kind:"x"} over a graph's time labels
+    const zone = (e: MouseEvent) => {
+      const r = canvas.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
+      for (let i = 0; i < layout.length; i++) {
+        const l = layout[i];
+        if (px < l.L && py >= l.T - 6 && py <= l.B + 6) return { kind: "y" as const, key: GRAPHS[i].key };
+        if (px >= l.L && px <= l.R && py > l.B && py <= l.B + 22) return { kind: "x" as const, key: 0 };
+      }
+      return null;
+    };
+    let z: ReturnType<typeof zone> = null, y0: Range | null = null, s0 = 0;
+    const off = axisDrag(canvas, {
+      begin: (e) => {
+        z = zone(e);
+        if (!z) return false;
+        if (z.kind === "y") y0 = { ...(yMan[z.key] ?? scale[z.key]) };
+        else s0 = spanS ?? rangeS;
+        return true;
+      },
+      move: (dx, dy) => {
+        if (z?.kind === "y" && y0) yMan[z.key] = dragValue(y0, dy);
+        else if (z?.kind === "x") {
+          const r = dragTime({ lo: -s0, hi: 0 }, dx);
+          spanS = Math.min(MAX_SPAN_S, Math.max(0.5, r.hi - r.lo));
+        }
+      },
+      reset: (e) => {
+        const zz = zone(e);
+        if (zz?.kind === "y") yMan[zz.key] = null;
+        else if (zz?.kind === "x") spanS = null;
+      },
+    });
+    const hover = (e: PointerEvent) => {
+      if (e.buttons) return;
+      const zz = zone(e);
+      canvas.style.cursor = zz?.kind === "y" ? "ns-resize" : zz?.kind === "x" ? "ew-resize" : "";
+      canvas.title = zz ? `Drag to scale · double-click for auto` : "";
+    };
+    canvas.addEventListener("pointermove", hover);
     let raf = 0;
     const loop = () => { raf = requestAnimationFrame(loop); draw(); };
     raf = requestAnimationFrame(loop);
-    return () => { cancelAnimationFrame(raf); ro.disconnect(); };
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); off(); canvas.removeEventListener("pointermove", hover); };
   });
 </script>
 
 <div bind:this={wrap} class="wrap"><canvas bind:this={canvas}></canvas></div>
 
-<style>.wrap { width: 100%; } canvas { display: block; }</style>
+<style>.wrap { width: 100%; } canvas { display: block; touch-action: none; }</style>
