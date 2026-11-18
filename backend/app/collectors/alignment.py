@@ -100,12 +100,12 @@ class Poller:
     def __init__(self, target: str):
         self.target = target
         self.lock = threading.Lock()
-        self.fresh: list[tuple] = []           # new samples since the last drain
+        self._pending: dict[tuple, list] = {}  # reading -> [earliest send, first seen, desired az, el]
+        self._released: dict[tuple, float] = {}  # readings already published (ignore late copies)
         self.lat = collections.deque(maxlen=200)
         self.sent = self.ok = self.err = 0
         self.fresh_count = 0
         self._inflight = 0
-        self._last = None
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -158,6 +158,14 @@ class Poller:
         except Exception:  # noqa: BLE001
             pass
 
+    # The dish refreshes its aim estimate ~35x/s, but with a request every 8 ms each reading comes
+    # back in several answers, sent at different times and arriving out of order. Plotting every
+    # copy at its own time draws steps/strands. So each distinct reading becomes ONE sample,
+    # stamped with the EARLIEST send time among the answers that carried it; it is released once
+    # no earlier answer can still be on the way (SETTLE_S after it was first seen).
+    SETTLE_S = 0.4
+    PLOT_DELAY_S = SETTLE_S + 0.15        # how far behind "now" the plot should run
+
     def _done(self, fut, sent_at: float, p0: float):
         with self.lock:
             self._inflight -= 1
@@ -168,28 +176,36 @@ class Poller:
                 self.err += 1
             return
         lat = time.perf_counter() - p0
-        # Timestamp = send time: requests go out evenly every 8 ms, so the samples are evenly
-        # spaced. Answers arrive in ~40 ms bursts and out of order, so arrival stamps bunch
-        # several samples at one instant (a jagged plot) and send-time order is not arrival
-        # order: the plot keeps its buffer sorted (Alignment.svelte).
         val = (a.boresight_azimuth_deg, a.boresight_elevation_deg)
+        now = time.time()
         with self.lock:
             self.ok += 1
             self.lat.append(lat)
-            if val == self._last:                       # repeat of the dish's previous estimate
-                return
-            self._last = val
-            self.fresh_count += 1
-            self.fresh.append((round(sent_at, 4), round(val[0], 4), round(val[1], 4),
-                               round(a.desired_boresight_azimuth_deg, 4),
-                               round(a.desired_boresight_elevation_deg, 4)))
+            p = self._pending.get(val)
+            if p is not None:
+                p[0] = min(p[0], sent_at)               # an earlier request saw this reading too
+            elif val not in self._released:             # (late copy of a released reading: ignore)
+                self._pending[val] = [sent_at, now, a.desired_boresight_azimuth_deg,
+                                      a.desired_boresight_elevation_deg]
+                self.fresh_count += 1
 
     def drain(self) -> tuple[list, dict]:
+        now = time.time()
         with self.lock:
-            out, self.fresh = sorted(self.fresh), []
+            out = []
+            for val, (ts, first, da, de) in list(self._pending.items()):
+                if now - first >= self.SETTLE_S:
+                    del self._pending[val]
+                    self._released[val] = now
+                    out.append((round(ts, 4), round(val[0], 4), round(val[1], 4), round(da, 4), round(de, 4)))
+            for val, t in list(self._released.items()):
+                if now - t > 3:
+                    del self._released[val]
+            out.sort()
             lat = sorted(self.lat)
             stats = {"sent": self.sent, "ok": self.ok, "err": self.err, "fresh": self.fresh_count,
-                     "lag_ms": round(lat[len(lat) // 2] * 1000, 1) if lat else None}
+                     "lag_ms": round(lat[len(lat) // 2] * 1000, 1) if lat else None,
+                     "plot_delay_s": self.PLOT_DELAY_S}
         return out, stats
 
 
