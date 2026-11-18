@@ -38,8 +38,6 @@ echo "window=\$win"
 for _ in \$(seq 1 300); do grep -q 'backend\] ready' "$OUT/app.log" && break; sleep 0.1; done
 sleep 6
 import -window root -crop 640x900+1900+0 "$OUT/window.png"
-BP=\$(grep -o 'ready on [0-9.:]* (pid [0-9]*' "$OUT/app.log" | grep -o '[0-9]*\$' | head -1)
-tr '\\0' ' ' < /proc/\$BP/cmdline > "$OUT/backend-proc.txt" 2>/dev/null   # the backend THIS app started
 "$BIN" --quit >/dev/null 2>&1
 for _ in \$(seq 1 120); do kill -0 \$APP 2>/dev/null || break; sleep 0.1; done
 kill -0 \$APP 2>/dev/null && echo "still-running" || echo "exited"
@@ -49,7 +47,8 @@ res=$(scripts/headless-session.sh "$OUT/run.sh" 2>/dev/null)
 echo "$res" | sed 's/^/  /'
 check "window opened" 'echo "$res" | grep -q "window=[0-9]"'
 check "backend ready ($(grep -o 'ready on [0-9.:]*' "$OUT/app.log" | head -1))" 'grep -q "backend\] ready" "$OUT/app.log"'
-check "backend is the bundled PyInstaller sidecar: $(grep -o '/[^ ]*binaries/starlink-backend/starlink-backend' "$OUT/backend-proc.txt" | head -1)" 'grep -q "binaries/starlink-backend/starlink-backend" "$OUT/backend-proc.txt" && ! grep -q "app.run" "$OUT/backend-proc.txt"'
+check "backend runs in-process (Rust core, no Python): $(grep -o 'in-process, starlink-core [0-9.]*' "$OUT/app.log" | head -1)" 'grep -q "in-process, starlink-core" "$OUT/app.log" && ! grep -qiE "python|app.run" "$OUT/app.log"'
+check "package contains no Python runtime" '! (find / -xdev \( -path "*starlink*" -o -path "*squashfs-root*" \) \( -name "libpython*" -o -name "*.pyc" \) 2>/dev/null | grep -q .)'
 check "orbital data / collectors ran (database created)" 'ls "$OUT/data/"*.db >/dev/null 2>&1'
 check "--quit exits the app" 'echo "$res" | grep -q "^exited"'
 check "backend stopped cleanly" 'grep -q "stopped cleanly" "$OUT/data/logs/backend.log"'
