@@ -12,7 +12,12 @@ data/*.db
 data/*.db-shm
 data/*.db-wal
 src-tauri/binaries/*
-src-tauri/gen/
+src-tauri/gen/*
+!src-tauri/gen/android/
+src-tauri/gen/android/app/build/
+src-tauri/gen/android/app/src/main/jniLibs/
+src-tauri/gen/android/build/
+src-tauri/gen/android/app/src/main/assets/
 frontend/dist/
 backend/app/generated/device_pb2*.py
 backend/app/generated/device_pb2*.pyi

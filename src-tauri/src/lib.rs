@@ -141,7 +141,10 @@ pub fn run() {
             applog::init();
             applog!("[shell] Starlink Monitor {} starting ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
             #[cfg(mobile)]
-            mobile_notifications(&handle);
+            {
+                mobile_notifications(&handle);
+                if let Some(w) = handle.get_webview_window("main") { let _ = w.show(); } // full screen, always shown
+            }
             #[cfg(desktop)]
             if std::env::args().any(|a| a == "--quit") {
                 handle.exit(0); // --quit with no running instance: nothing to stop

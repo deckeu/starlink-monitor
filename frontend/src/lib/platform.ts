@@ -3,3 +3,4 @@
 const ua = navigator.userAgent;
 export const isMobile = /Android|iPhone|iPad|iPod/.test(ua) || (ua.includes("Macintosh") && navigator.maxTouchPoints > 1);
 export const isWindows = ua.includes("Windows");
+export const isAndroid = ua.includes("Android");

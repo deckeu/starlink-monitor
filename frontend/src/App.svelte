@@ -9,7 +9,7 @@
   import Network from "./routes/Network.svelte";
   import History from "./routes/History.svelte";
   import Settings from "./routes/Settings.svelte";
-  import { isMobile } from "./lib/platform";
+  import { isMobile, isAndroid } from "./lib/platform";
 
   const pages = { Overview: Dashboard, Satellites, Alignment, Network, History, Settings } as const;
   type Page = keyof typeof pages;
@@ -32,7 +32,7 @@
   const grip = (e: MouseEvent) => { if (e.button === 0 && isTauri()) getCurrentWindow().startResizeDragging("West"); };
 </script>
 
-<div class="shell" class:mobile={isMobile}>
+<div class="shell" class:mobile={isMobile} class:android={isAndroid && isTauri()}>
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   {#if !isMobile}<div class="grip" onmousedown={grip} role="separator" aria-orientation="vertical" tabindex="-1"></div>{/if}
   <header>
@@ -57,6 +57,9 @@
 <style>
   .shell { position: relative; height: 100%; display: flex; flex-direction: column; border-left: 1px solid var(--line); }
   .shell.mobile { border-left: none; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+  /* Android draws the app edge-to-edge under the status and gesture bars, and its WebView
+     reports no safe-area insets: reserve them explicitly */
+  .shell.android { padding-top: max(env(safe-area-inset-top), 26px); padding-bottom: max(env(safe-area-inset-bottom), 18px); }
   .grip { position: absolute; left: 0; top: 0; bottom: 0; width: 6px; cursor: ew-resize; z-index: 10; }
   .grip:hover { background: var(--teal); }
   header { display: flex; align-items: center; gap: 8px; padding: 12px 14px 6px 16px; font-size: 15px; }

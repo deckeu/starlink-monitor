@@ -114,7 +114,19 @@ pub fn default_gateway() -> Option<String> {
             .map(|p| p[2].to_string())
     }
     #[cfg(not(any(target_os = "linux", windows)))]
-    { None } // mobile: set network.gateway in Settings (the router), the dish is probed directly anyway
+    { None }
+}
+
+/// Android/iOS hide the routing table from apps: assume the usual home-router address, .1 of
+/// this device's own /24 (found with a connected UDP socket - no packet is sent). Reported with
+/// a note; Settings -> network.gateway overrides it.
+pub fn assumed_gateway() -> Option<String> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.168.100.1:9200").ok()?;
+    match s.local_addr().ok()?.ip() {
+        IpAddr::V4(v) if v.is_private() => { let o = v.octets(); Some(format!("{}.{}.{}.1", o[0], o[1], o[2])) }
+        _ => None,
+    }
 }
 
 pub async fn dns_rtt(server: &str, name: &str, timeout: Duration) -> Option<f64> {
@@ -191,7 +203,9 @@ pub async fn run_network(ctx: Arc<Ctx>) {
             if !cfg.enabled { return (false, 0.0, 0.0, 0.0, None); }
             ctx.set_health("network", |h| { h.insert("last_attempt".into(), json!(now())); });
             let ts = now();
-            let gw = if cfg.gateway.is_empty() { default_gateway() } else { Some(cfg.gateway.clone()) };
+            let (gw, assumed) = if !cfg.gateway.is_empty() { (Some(cfg.gateway.clone()), false) } else {
+                match default_gateway() { Some(g) => (Some(g), false), None => (assumed_gateway(), true) }
+            };
             let t = Duration::from_millis(1500);
             let (gw_rtt, ext_rtt, dns) = tokio::join!(
                 async { match &gw { Some(g) => ping(g.clone(), t).await, None => None } },
@@ -211,7 +225,9 @@ pub async fn run_network(ctx: Arc<Ctx>) {
                     out.push(m("gateway.reachable", json!(gw_rtt.is_some()), None, SRC_PING));
                     out.push(match gw_rtt { Some(r) => m("gateway.latency", json!(r), Some("ms"), SRC_PING),
                                             None => Metric::unavailable("gateway.latency", SRC_PING, Some("ms"), "no reply") });
-                    out.push(m("gateway.address", json!(g), None, SRC_PING));
+                    let mut a = m("gateway.address", json!(g), None, SRC_PING);
+                    if assumed { a.note = Some("assumed: .1 of this device's subnet (set network.gateway in Settings)".into()); }
+                    out.push(a);
                     out.push(m("gateway.packet_loss", json!(loss(&mut h.0, gw_rtt.is_some())), Some("%"), SRC_PING));
                 } else {
                     out.push(Metric::unavailable("gateway.reachable", SRC_PING, None, "no default gateway found"));
