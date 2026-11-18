@@ -52,6 +52,11 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/network/history", get(|s: S, q: Query<HistQ>| async move { history(s, "network", q).await }))
         .route("/api/weather/current", get(|s: S| async move { snapshot(&s, "weather") }))
         .route("/api/events", get(events))
+        .route("/api/alignment/latest", get(alignment_latest))
+        .route("/api/alignment/history", get(alignment_history))
+        .route("/api/notifications/status", get(notifications_status))
+        .route("/api/update/pending", get(update_pending))
+        .route("/api/notifications/test", post(notifications_test))
         .route_layer(middleware::from_fn_with_state(ctx.clone(), auth));
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::list(ALLOWED_ORIGINS.iter().map(|o| HeaderValue::from_static(o))))
@@ -216,4 +221,65 @@ async fn serve_ws(ctx: Arc<Ctx>, socket: WebSocket) {
     let mut stop = ctx.shutdown_rx.clone();
     tokio::select! { _ = recv => {}, _ = send => {}, _ = stop.changed() => {} }
     ctx.hub.unsubscribe(&client);
+}
+
+// ---------------------------------------------------------------- alignment + notifications
+async fn alignment_latest(State(ctx): S) -> Json<Value> {
+    Json(ctx.state.lock().unwrap().get("alignment").cloned()
+        .unwrap_or(json!({"ts": null, "quality": "unavailable", "reason": "no alignment sample yet"})))
+}
+
+#[derive(Deserialize)]
+struct AlignQ { since: Option<f64>, until: Option<f64>, hours: Option<f64>, max_points: Option<i64> }
+
+async fn alignment_history(State(ctx): S, Query(q): Query<AlignQ>) -> Response {
+    let mp = q.max_points.unwrap_or(600);
+    if !(10..=5000).contains(&mp) {
+        return detail(StatusCode::UNPROCESSABLE_ENTITY, json!([{"loc": ["query", "max_points"], "msg": "Input should be between 10 and 5000"}]));
+    }
+    if let Some(h) = q.hours { if !(h > 0.0 && h <= 24.0 * 3650.0) {
+        return detail(StatusCode::UNPROCESSABLE_ENTITY, json!([{"loc": ["query", "hours"], "msg": "Input should be greater than 0"}]));
+    } }
+    let until = q.until.filter(|u| *u != 0.0).unwrap_or_else(now);
+    let since = match (q.since, q.hours) {
+        (Some(s), _) => s,
+        (None, Some(h)) => until - h * 3600.0,
+        (None, None) => ctx.db.alignment_first().await.ok().flatten().unwrap_or(until - 3600.0),
+    };
+    match ctx.db.alignment_history(since, until, mp).await {
+        Ok(mut v) => {
+            v["quality"] = json!("observed");
+            v["source"] = json!("dish.get_status (unofficial)");
+            Json(v).into_response()
+        }
+        Err(e) => detail(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+async fn notifications_status(State(ctx): S) -> Json<Value> {
+    let st = ctx.updates.get().map(|w| w.st.lock().unwrap().clone()).unwrap_or(json!({}));
+    Json(json!({"settings": ctx.settings().notifications, "state": st}))
+}
+
+async fn update_pending(State(ctx): S) -> Json<Value> {
+    let o = ctx.state.lock().unwrap().get("update").cloned();
+    let Some(o) = o else { return Json(json!({"known": false, "pending": false})) };
+    let state = o.get("state").and_then(Value::as_str).unwrap_or("").to_string();
+    let pending = crate::notify::PENDING.contains(&state.as_str());
+    let at = o.get("reboot_at").and_then(Value::as_f64);
+    let scheduled = o.get("reboot_source").and_then(Value::as_str) == Some("scheduled");
+    let label = match (pending, at) {
+        (true, Some(a)) => format!("Update pending - reboot {} {}", if scheduled { "at" } else { "around" }, crate::notify::fmt_when(a, now())),
+        (true, None) => "Update pending".into(),
+        _ => "No update pending".into(),
+    };
+    Json(json!({"known": true, "pending": pending, "state": state, "reboot_at": at, "reboot_source": o.get("reboot_source"), "label": label}))
+}
+
+async fn notifications_test(State(ctx): S) -> Json<Value> {
+    let rec = ctx.notifier.get().map(|n| n.send("Starlink Monitor test notification",
+        "This is how firmware-update alerts will look. Real alerts are sent when the dish downloads an update and again before it restarts.",
+        true, "test")).unwrap_or(json!({"ts": now()}));
+    let ntfy = !ctx.settings().notifications.ntfy_topic.is_empty();
+    Json(json!({"queued": true, "channels": format!("desktop{}", if ntfy { " + ntfy" } else { "" }), "ts": rec["ts"]}))
 }

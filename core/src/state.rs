@@ -26,6 +26,8 @@ pub struct Ctx {
     pub wake: Notify,
     pub shutdown_tx: watch::Sender<bool>,
     pub shutdown_rx: watch::Receiver<bool>,
+    pub notifier: std::sync::OnceLock<crate::notify::Notifier>,
+    pub updates: std::sync::OnceLock<crate::notify::UpdateWatcher>,
 }
 
 #[derive(Default)]
@@ -48,6 +50,7 @@ impl Ctx {
             state: Mutex::new(BTreeMap::new()), health: Mutex::new(BTreeMap::new()), dish_location: Mutex::new(None),
             dish: Mutex::new(DishInfo { status_health: sh, ..Default::default() }), wake: Notify::new(),
             shutdown_tx: tx, shutdown_rx: rx,
+            notifier: std::sync::OnceLock::new(), updates: std::sync::OnceLock::new(),
         }
     }
 

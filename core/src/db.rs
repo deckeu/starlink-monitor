@@ -147,6 +147,81 @@ impl Db {
         });
     }
 
+
+    // ------------------------------------------------------------ alignment
+    pub fn add_alignment(&self, rows: Vec<[Option<f64>; 7]>, res: f64) {
+        if rows.is_empty() { return; }
+        self.write(move |c| {
+            let mut st = c.prepare_cached("INSERT INTO alignment_samples (ts, res, azimuth, elevation, desired_azimuth, desired_elevation, tilt, uncertainty) VALUES (?,?,?,?,?,?,?,?)")?;
+            for r in rows { st.execute(params![r[0], res, r[1], r[2], r[3], r[4], r[5], r[6]])?; }
+            Ok(())
+        });
+    }
+
+    /// Average old samples into coarser buckets. tiers = [(older_than_ts, bucket_s)], coarsest
+    /// first; rows already at that resolution are left alone. Drops samples before cutoff.
+    pub fn compact_alignment(&self, tiers: Vec<(f64, f64)>, cutoff_ts: f64) {
+        self.write(move |c| {
+            c.execute("DELETE FROM alignment_samples WHERE ts < ?", [cutoff_ts])?;
+            for (older_than, bucket) in tiers {
+                let start = (older_than / bucket).floor() * bucket; // whole buckets only
+                let rows: Vec<(i64, [Option<f64>; 6])> = {
+                    let mut st = c.prepare("SELECT CAST(ts / ?1 AS INTEGER) AS b, avg(azimuth), avg(elevation), avg(desired_azimuth), avg(desired_elevation), avg(tilt), avg(uncertainty)
+                                            FROM alignment_samples WHERE ts < ?2 AND res < ?1 GROUP BY b")?;
+                    let it = st.query_map(params![bucket, start], |r| Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?])))?;
+                    it.collect::<std::result::Result<_, _>>()?
+                };
+                if rows.is_empty() { continue; }
+                c.execute("DELETE FROM alignment_samples WHERE ts < ?2 AND res < ?1", params![bucket, start])?;
+                let mut ins = c.prepare_cached("INSERT INTO alignment_samples (ts, res, azimuth, elevation, desired_azimuth, desired_elevation, tilt, uncertainty) VALUES (?,?,?,?,?,?,?,?)")?;
+                for (b, v) in rows { ins.execute(params![b as f64 * bucket + bucket / 2.0, bucket, v[0], v[1], v[2], v[3], v[4], v[5]])?; }
+            }
+            Ok(())
+        });
+    }
+
+    /// Averaged into at most max_points buckets (never finer than the stored data).
+    pub async fn alignment_history(&self, since: f64, until: f64, max_points: i64) -> Result<Value> {
+        self.read(move |c| {
+            let bucket = (until - since).max(1.0) / max_points as f64;
+            let mut st = c.prepare("SELECT CAST((ts - ?1) / ?2 AS INTEGER) AS b, avg(ts), avg(azimuth), avg(elevation), avg(desired_azimuth), avg(desired_elevation),
+                                    avg(tilt), avg(uncertainty), count(*), max(res) FROM alignment_samples WHERE ts >= ?1 AND ts <= ?3 GROUP BY b ORDER BY b")?;
+            let r3 = |x: f64| (x * 1000.0).round() / 1000.0;
+            let r4 = |x: Option<f64>| x.map(|v| (v * 10000.0).round() / 10000.0);
+            let rows = st.query_map(params![since, bucket, until], |r| {
+                Ok(json!([r3(r.get::<_, f64>(1)?), r4(r.get(2)?), r4(r.get(3)?), r4(r.get(4)?), r4(r.get(5)?), r4(r.get(6)?), r4(r.get(7)?),
+                          r.get::<_, i64>(8)?, r.get::<_, Option<f64>>(9)?]))
+            })?.collect::<std::result::Result<Vec<_>, _>>()?;
+            let first: Option<f64> = c.query_row("SELECT min(ts) FROM alignment_samples", [], |r| r.get(0))?;
+            Ok(json!({"since": since, "until": until, "first": first, "bucket_s": bucket,
+                      "fields": ["ts", "azimuth", "elevation", "desired_azimuth", "desired_elevation", "tilt", "uncertainty", "n", "res"],
+                      "rows": rows}))
+        }).await
+    }
+
+    pub async fn alignment_first(&self) -> Result<Option<f64>> {
+        self.read(|c| Ok(c.query_row("SELECT min(ts) FROM alignment_samples", [], |r| r.get(0))?)).await
+    }
+
+    // ------------------------------------------------------------ retention
+    /// Aggregate numeric samples older than cutoff into hourly rollups (whole hours only), delete
+    /// them, and drop rollups older than rollup_cutoff - as the Python repository.
+    pub fn purge_older_than(&self, cutoff_ts: f64, rollup_cutoff_ts: f64) {
+        let cutoff = cutoff_ts - cutoff_ts % 3600.0;
+        self.write(move |c| {
+            for t in METRIC_TABLES {
+                c.execute(&format!("INSERT INTO metric_rollups (\"table\", ts, metric, source, unit, quality, n, avg, min, max)
+                    SELECT ?1, CAST(ts / 3600 AS INTEGER) * 3600 AS h, metric, source, unit, quality, count(*), avg(value_num), min(value_num), max(value_num)
+                    FROM {t}_metrics WHERE ts < ?2 AND value_num IS NOT NULL GROUP BY h, metric, source, unit, quality"), params![t, cutoff])?;
+            }
+            for t in ["dish_metrics", "network_metrics", "weather_metrics", "satellite_positions", "dish_events"] {
+                c.execute(&format!("DELETE FROM {t} WHERE ts < ?"), [cutoff])?;
+            }
+            c.execute("DELETE FROM metric_rollups WHERE ts < ?", [rollup_cutoff_ts])?;
+            Ok(())
+        });
+    }
+
     // ------------------------------------------------------------ reads
     /// Detailed samples, preceded by hourly rollups for the part of the range already aggregated
     /// (those carry "aggregated": true and min/max/n) - same as the Python repository.

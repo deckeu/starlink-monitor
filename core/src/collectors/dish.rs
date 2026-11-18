@@ -448,6 +448,16 @@ impl DishCollector {
         match st {
             Some(Ok(s)) => {
                 metrics.extend(normalize_status(&s, ts));
+                if let Some(w) = ctx.updates.get() {
+                    let outlook = w.check(&s, ts);
+                    if let Some(at) = outlook.get("reboot_at").and_then(Value::as_f64) {
+                        let scheduled = outlook.get("reboot_source").and_then(Value::as_str) == Some("scheduled");
+                        metrics.push(Metric::new("software_update.reboot_at", json!(at), Some("unix"),
+                                                 if scheduled { SRC_STATUS } else { "calculated from dish reboot hour" },
+                                                 if scheduled { "observed" } else { "predicted" }, ts));
+                    }
+                    ctx.state.lock().unwrap().insert("update".into(), outlook);
+                }
                 let mut info = ctx.dish.lock().unwrap();
                 info.raw.insert("status".into(), json!({"ts": ts, "response": s}));
                 info.status_health.insert("status".into(), json!("ok"));

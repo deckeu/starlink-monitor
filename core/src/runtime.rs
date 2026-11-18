@@ -57,9 +57,32 @@ pub async fn start(token: String, port: u16) -> Result<Running> {
     let settings = config::load_settings()?;
     let db = Db::open(data_dir().join("starlink-monitor.db"))?;
     let ctx = Arc::new(Ctx::new(settings, db, token));
+    {
+        let (w1, w2, w3) = (Arc::downgrade(&ctx), Arc::downgrade(&ctx), Arc::downgrade(&ctx));
+        let notifier = crate::notify::Notifier {
+            settings: Arc::new(move || w1.upgrade().map(|c| c.settings().notifications).unwrap_or_default()),
+            on_sent: Arc::new(move |rec: serde_json::Value| {
+                if let Some(c) = w2.upgrade() {
+                    let sev = if rec["persistent"] == serde_json::json!(true) { "warning" } else { "info" };
+                    c.event("notifications", "notification", sev,
+                            &format!("{} - {}", rec["title"].as_str().unwrap_or(""), rec["body"].as_str().unwrap_or("")),
+                            Some(serde_json::json!({"kind": rec["kind"], "channels": rec["channels"]})));
+                }
+            }),
+        };
+        let watcher = crate::notify::UpdateWatcher::new(data_dir().join("update_notifications.json"), notifier.clone(),
+            Arc::new(move || w3.upgrade().map(|c| c.settings().notifications.reboot_reminder_hours).unwrap_or(3.0)));
+        let _ = ctx.notifier.set(notifier);
+        let _ = ctx.updates.set(watcher);
+    }
     ctx.event("backend", "diagnostic", "info", "Backend started", Some(serde_json::json!({"version": VERSION, "backend": "rust"})));
     tracing::info!(target: "backend", "ready");
-    let collectors = vec![tokio::spawn(DishCollector::new(ctx.clone()).run())];
+    let collectors = vec![
+        tokio::spawn(DishCollector::new(ctx.clone()).run()),
+        tokio::spawn(crate::collectors::alignment::run_sampler(ctx.clone())),
+        tokio::spawn(crate::collectors::alignment::run_calibration(ctx.clone())),
+        tokio::spawn(retention(ctx.clone())),
+    ];
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let port = listener.local_addr()?.port();
     let app = crate::api::router(ctx.clone());
@@ -81,5 +104,22 @@ impl Running {
         let db = self.ctx.db.clone();
         let _ = tokio::task::spawn_blocking(move || db.close()).await;
         tracing::info!(target: "backend", "stopped cleanly");
+    }
+}
+
+/// Every 15 min: hourly rollups + deletion of old detail, and alignment-history thinning.
+async fn retention(ctx: Arc<Ctx>) {
+    ctx.register("retention");
+    let mut stop = ctx.shutdown_rx.clone();
+    loop {
+        tokio::select! { _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}, _ = stop.changed() => { break; } }
+        let s = ctx.settings();
+        let t = crate::metric::now();
+        let keep = t - s.database.retention_days as f64 * 86400.0;
+        ctx.db.purge_older_than(keep, t - s.database.rollup_retention_days as f64 * 86400.0);
+        ctx.db.compact_alignment(vec![(t - s.alignment.medium_resolution_hours * 3600.0, 300.0),
+                                      (t - s.alignment.full_resolution_hours * 3600.0, 15.0)], keep);
+        ctx.set_health("retention", |h| { h.insert("status".into(), serde_json::json!("ok")); h.insert("last_success".into(), serde_json::json!(t)); });
+        tokio::select! { _ = tokio::time::sleep(std::time::Duration::from_secs(840)) => {}, _ = stop.changed() => { break; } }
     }
 }

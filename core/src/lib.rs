@@ -8,5 +8,6 @@ pub mod db;
 pub mod dish;
 pub mod hub;
 pub mod metric;
+pub mod notify;
 pub mod runtime;
 pub mod state;
