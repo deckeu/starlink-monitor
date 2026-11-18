@@ -57,6 +57,14 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/notifications/status", get(notifications_status))
         .route("/api/update/pending", get(update_pending))
         .route("/api/notifications/test", post(notifications_test))
+        .route("/api/satellites/visible", get(sat_visible))
+        .route("/api/satellites/all", get(sat_all))
+        .route("/api/satellites/track", get(sat_track))
+        .route("/api/satellites/positions/history", get(positions_history))
+        .route("/api/satellites/passes", get(sat_passes))
+        .route("/api/map/styles", get(map_styles))
+        .route("/api/map/sky", get(map_sky))
+        .route("/api/map/tile/:style/:z/:x/:y", get(map_tile))
         .route_layer(middleware::from_fn_with_state(ctx.clone(), auth));
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::list(ALLOWED_ORIGINS.iter().map(|o| HeaderValue::from_static(o))))
@@ -75,8 +83,7 @@ async fn health(State(ctx): S) -> Json<Value> {
     let info = ctx.info();
     Json(json!({"status": "ok", "version": VERSION, "uptime_s": ((now() - ctx.started) * 10.0).round() / 10.0,
                 "sources": ctx.health_json(), "location": ctx.location_status(),
-                "elements": json!({"count": 0, "source": null, "retrieved": null, "newest_epoch": null, "oldest_epoch": null,
-                                   "next_refresh_after": null, "last_error": null}),
+                "elements": crate::satellites::status(&ctx.sats.read().unwrap()),
                 "websocket_clients": ctx.hub.client_count(), "database": info["database"], "data_dir": info["data_dir"],
                 "config_file": info["config_file"], "backend": "rust"}))
 }
@@ -282,4 +289,135 @@ async fn notifications_test(State(ctx): S) -> Json<Value> {
         true, "test")).unwrap_or(json!({"ts": now()}));
     let ntfy = !ctx.settings().notifications.ntfy_topic.is_empty();
     Json(json!({"queued": true, "channels": format!("desktop{}", if ntfy { " + ntfy" } else { "" }), "ts": rec["ts"]}))
+}
+
+// ---------------------------------------------------------------- satellites + maps
+use crate::satellites as sat;
+
+fn q422(field: &str, msg: &str) -> Response {
+    detail(StatusCode::UNPROCESSABLE_ENTITY, json!([{"loc": ["query", field], "msg": msg}]))
+}
+fn in_range(v: f64, lo: f64, hi: f64, field: &str) -> Result<f64, Response> {
+    if v >= lo && v <= hi { Ok(v) } else { Err(q422(field, &format!("Input should be between {lo} and {hi}"))) }
+}
+
+async fn sat_visible(State(ctx): S) -> Json<Value> {
+    let s = ctx.sats.read().unwrap();
+    let st = sat::status(&s);
+    let Some(snap) = s.snap.clone() else { return Json(json!({"available": false, "reason": "no orbital data yet", "elements": st})) };
+    if snap.observer.is_none() {
+        return Json(json!({"available": false, "reason": "observer location not configured", "location": ctx.location_status(), "elements": st}));
+    }
+    let con = s.con.clone().unwrap();
+    Json(json!({"available": true, "quality": "calculated", "ts": snap.ts, "observer": snap.observer, "min_elevation": snap.min_elevation,
+                "satellites": snap.visible(&con), "elements": st, "disclaimer": sat::DISCLAIMER}))
+}
+
+#[derive(Deserialize)]
+struct AllQ { limit: Option<i64>, compact: Option<String> }
+
+async fn sat_all(State(ctx): S, Query(q): Query<AllQ>) -> Response {
+    if let Some(l) = q.limit { if !(1..=50000).contains(&l) { return q422("limit", "Input should be between 1 and 50000"); } }
+    let compact = q.compact.as_deref().map_or(false, |c| matches!(c.to_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    let (snap, con, st) = { let s = ctx.sats.read().unwrap(); (s.snap.clone(), s.con.clone(), sat::status(&s)) };
+    let limit = q.limit.map_or(usize::MAX, |l| l as usize);
+    let (Some(snap), Some(con)) = (snap, con) else {
+        return Json(if compact { json!({"available": false, "quality": "calculated", "ts": null}) }
+                    else { json!({"available": false, "quality": "calculated", "ts": null, "elements": st, "satellites": []}) }).into_response();
+    };
+    let idx: Vec<usize> = snap.valid_idx().into_iter().take(limit).collect();
+    let r = |x: f64, d: i32| { let k = 10f64.powi(d); (x * k).round() / k };
+    if compact {
+        let g = |f: &dyn Fn(&(f64, f64, f64)) -> f64, d| idx.iter().map(|i| r(f(&snap.lla[*i].unwrap()), d)).collect::<Vec<_>>();
+        return Json(json!({"available": true, "quality": "calculated", "ts": snap.ts, "count": idx.len(),
+            "norad_id": idx.iter().map(|i| con.sats[*i].norad).collect::<Vec<_>>(),
+            "latitude": g(&|p| p.0, 3), "longitude": g(&|p| p.1, 3), "altitude_km": g(&|p| p.2, 1)})).into_response();
+    }
+    Json(json!({"available": true, "quality": "calculated", "ts": snap.ts, "elements": st,
+                "satellites": idx.iter().map(|i| snap.row(&con, *i)).collect::<Vec<_>>()})).into_response()
+}
+
+#[derive(Deserialize)]
+struct TrackQ { norad_id: Option<i64>, minutes_back: Option<f64>, minutes_ahead: Option<f64>, step_s: Option<f64> }
+
+async fn sat_track(State(ctx): S, Query(q): Query<TrackQ>) -> Response {
+    let Some(id) = q.norad_id else { return q422("norad_id", "Field required") };
+    let (back, ahead, step) = match (in_range(q.minutes_back.unwrap_or(30.0), 0.0, 720.0, "minutes_back"),
+                                     in_range(q.minutes_ahead.unwrap_or(95.0), 0.0, 720.0, "minutes_ahead"),
+                                     in_range(q.step_s.unwrap_or(30.0), 5.0, 600.0, "step_s")) {
+        (Ok(a), Ok(b), Ok(c)) => (a, b, c), (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return e,
+    };
+    let Some(con) = ctx.sats.read().unwrap().con.clone() else { return detail(StatusCode::SERVICE_UNAVAILABLE, "no orbital data yet") };
+    let Some(&i) = con.index.get(&id) else { return detail(StatusCode::NOT_FOUND, format!("NORAD {id} not in the loaded dataset")) };
+    let v = tokio::task::spawn_blocking(move || sat::track(&con, i, now(), back, ahead, step)).await.unwrap_or(Value::Null);
+    Json(v).into_response()
+}
+
+#[derive(Deserialize)]
+struct PosQ { at: Option<f64> }
+
+async fn positions_history(State(ctx): S, Query(q): Query<PosQ>) -> Response {
+    let (lo, hi, n) = match ctx.db.positions_range().await { Ok(x) => x, Err(e) => return detail(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")) };
+    let mut out = json!({"quality": "calculated", "range": {"first": lo, "last": hi, "instants": n}});
+    if let Some(at) = q.at {
+        let w = ctx.settings().satellite.persist_interval_seconds * 1.5;
+        if let Ok((ts, rows)) = ctx.db.positions_at(at, w).await { out["ts"] = json!(ts); out["satellites"] = json!(rows); }
+    }
+    Json(out).into_response()
+}
+
+#[derive(Deserialize)]
+struct PassQ { norad_id: Option<i64>, hours: Option<f64>, min_elevation: Option<f64> }
+
+async fn sat_passes(State(ctx): S, Query(q): Query<PassQ>) -> Response {
+    let Some(id) = q.norad_id else { return q422("norad_id", "Field required") };
+    let hours = q.hours.unwrap_or(12.0);
+    if !(hours > 0.0 && hours <= 72.0) { return q422("hours", "Input should be greater than 0 and at most 72"); }
+    if let Some(m) = q.min_elevation { if let Err(e) = in_range(m, 0.0, 89.0, "min_elevation") { return e; } }
+    let Some(obs) = ctx.observer() else { return detail(StatusCode::CONFLICT, "observer location not configured") };
+    let Some(con) = ctx.sats.read().unwrap().con.clone() else { return detail(StatusCode::SERVICE_UNAVAILABLE, "no orbital data yet") };
+    let Some(&i) = con.index.get(&id) else { return detail(StatusCode::NOT_FOUND, format!("NORAD {id} not in the loaded dataset")) };
+    let min_el = q.min_elevation.unwrap_or_else(|| ctx.settings().satellite.minimum_elevation_degrees);
+    let o = sat::Observer::from_json(&obs).unwrap();
+    let w = tokio::task::spawn_blocking(move || sat::passes(&con, i, &o, now(), hours, min_el)).await.unwrap_or_default();
+    Json(json!({"norad_id": id, "observer": obs, "min_elevation": min_el, "hours": hours, "quality": "predicted", "passes": w})).into_response()
+}
+
+async fn map_styles() -> Json<Value> {
+    let mut m = serde_json::Map::new();
+    for s in &crate::maps::STYLES { m.insert(s.name.into(), json!({"attribution": s.attribution, "dim": s.dim})); }
+    Json(json!({"styles": m, "shell_km": crate::maps::SHELL_KM}))
+}
+
+#[derive(Deserialize)]
+struct SkyQ { style: Option<String>, size: Option<f64>, margin: Option<f64>, zoom: Option<f64>, ox: Option<f64>, oy: Option<f64> }
+
+async fn map_sky(State(ctx): S, Query(q): Query<SkyQ>) -> Response {
+    let Some(size) = q.size else { return q422("size", "Field required") };
+    let chk = [in_range(size, 64.0, 4096.0, "size"), in_range(q.margin.unwrap_or(0.0), 0.0, 200.0, "margin"),
+               in_range(q.zoom.unwrap_or(1.0), 1.0, 64.0, "zoom"), in_range(q.ox.unwrap_or(0.0), -4096.0, 4096.0, "ox"),
+               in_range(q.oy.unwrap_or(0.0), -4096.0, 4096.0, "oy")];
+    for c in chk { if let Err(e) = c { return e; } }
+    let Some(obs) = ctx.observer() else { return detail(StatusCode::CONFLICT, "observer location not configured") };
+    let style = q.style.unwrap_or_else(|| "satellite".into());
+    let Some(st) = crate::maps::style(&style) else { return detail(StatusCode::NOT_FOUND, format!("unknown map style '{style}'")) };
+    let dir = crate::config::data_dir().join("map_cache");
+    match crate::maps::render(&dir, &style, size as u32, obs["latitude"].as_f64().unwrap_or(0.0), obs["longitude"].as_f64().unwrap_or(0.0),
+                              q.margin.unwrap_or(0.0), q.zoom.unwrap_or(1.0), q.ox.unwrap_or(0.0), q.oy.unwrap_or(0.0)).await {
+        Ok(png) => ([(header::CONTENT_TYPE, "image/png".to_string()), (header::HeaderName::from_static("x-attribution"), st.attribution.to_string()),
+                     (header::CACHE_CONTROL, "no-store".to_string())], png).into_response(),
+        Err(e) => detail(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+async fn map_tile(axum::extract::Path((style, z, x, y)): axum::extract::Path<(String, u32, u32, u32)>) -> Response {
+    let ok = crate::maps::style(&style).map_or(false, |s| z <= s.max_zoom && x < (1 << z) && y < (1 << z));
+    if !ok { return detail(StatusCode::NOT_FOUND, "no such tile"); }
+    match crate::maps::tile(&crate::config::data_dir().join("map_cache"), &style, z, x, y).await {
+        Some(b) => {
+            let mt = if b.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" };
+            ([(header::CONTENT_TYPE, mt), (header::CACHE_CONTROL, "private, max-age=86400")], b).into_response()
+        }
+        None => detail(StatusCode::BAD_GATEWAY, "tile unavailable"),
+    }
 }

@@ -77,7 +77,11 @@ pub async fn start(token: String, port: u16) -> Result<Running> {
     }
     ctx.event("backend", "diagnostic", "info", "Backend started", Some(serde_json::json!({"version": VERSION, "backend": "rust"})));
     tracing::info!(target: "backend", "ready");
+    crate::satellites::load_cached(&ctx, &ctx.sats).await;
     let collectors = vec![
+        tokio::spawn(crate::satellites::run_elements(ctx.clone(), ctx.sats.clone())),
+        tokio::spawn(crate::satellites::run_positions(ctx.clone(), ctx.sats.clone())),
+        tokio::spawn(crate::satellites::run_sky(ctx.clone(), ctx.sats.clone())),
         tokio::spawn(DishCollector::new(ctx.clone()).run()),
         tokio::spawn(crate::collectors::alignment::run_sampler(ctx.clone())),
         tokio::spawn(crate::collectors::alignment::run_calibration(ctx.clone())),

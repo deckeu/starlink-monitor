@@ -17,7 +17,7 @@ px=$(xwininfo -id "$win" | awk '/Absolute upper-left X/{print $NF}')
 cpu() { ps -o pid=,comm=,%cpu= --ppid $APP --pid $APP 2>/dev/null; pgrep -f WebKitWebProcess | xargs -r ps -o pid=,comm=,%cpu= -p; }
 pidstat_win() { local p=$(pgrep -P $APP -f WebKitWebProcess | head -1) q=$(pgrep -P $APP -f 'app.run' | head -1); local a=$(awk '{print $14+$15}' /proc/$p/stat) qa=$(awk '{print $14+$15}' /proc/$q/stat); sleep 5; local b=$(awk '{print $14+$15}' /proc/$p/stat) qb=$(awk '{print $14+$15}' /proc/$q/stat); echo "backend CPU: $(awk -v a=$qa -v b=$qb -v hz=$(getconf CLK_TCK) 'BEGIN{printf "%.1f", (b-a)*100/5/hz}')% of one core"; local bp=$(pgrep -f '[a]pp.run' | head -1); echo "webview CPU: $(awk -v a=$a -v b=$b -v hz=$(getconf CLK_TCK) 'BEGIN{printf "%.1f", (b-a)*100/5/hz}')% of one core"; }
 echo "--- Overview tab:"; pidstat_win
-xdotool mousemove $((px + 105 + 98)) 55 click 1; sleep 3
+xdotool mousemove $((px + 165)) 55 click 1; sleep 3                  # Satellites tab
 echo "--- Satellites tab:"; pidstat_win
 import -window root -crop 560x700+$((px - 20))+0 "$OUT/sky1.png"; sleep 0.5
 # map selector (row ~141 px from the top; x offsets of None/Satellite/Street/Dark in the crop)
@@ -36,6 +36,6 @@ xdotool mousedown 1 mousemove_relative --sync -- -80 40 mousemove_relative --syn
 import -window root -crop 560x700+$((px - 20))+0 "$OUT/zoom-panned.png"
 for _ in $(seq 1 30); do xdotool click 5; sleep 0.02; done; sleep 1      # zoom out past the limit
 import -window root -crop 560x700+$((px - 20))+0 "$OUT/zoom-out-limit.png"
-xdotool mousemove $((px + 105)) 55 click 1; sleep 2.5
+xdotool mousemove $((px + 83)) 55 click 1; sleep 2.5                   # Overview tab
 echo "--- back on Overview:"; pidstat_win
 kill -TERM $APP; sleep 3

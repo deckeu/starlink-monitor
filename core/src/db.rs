@@ -142,6 +142,57 @@ impl Db {
         });
     }
 
+    pub fn replace_elements(&self, recs: Vec<Value>, source: String, ts: f64) {
+        self.write(move |c| {
+            c.execute("DELETE FROM satellite_elements", [])?;
+            let mut st = c.prepare_cached("INSERT OR REPLACE INTO satellite_elements (norad_id, name, epoch, omm, source, retrieved_ts) VALUES (?,?,?,?,?,?)")?;
+            for r in recs {
+                let id = r["NORAD_CAT_ID"].as_i64().or_else(|| r["NORAD_CAT_ID"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0);
+                st.execute(params![id, r["OBJECT_NAME"].as_str().unwrap_or(""), r["EPOCH"].as_str().unwrap_or(""), r.to_string(), source, ts])?;
+            }
+            Ok(())
+        });
+    }
+
+    pub async fn load_elements(&self) -> Result<Option<(Vec<Value>, String, f64)>> {
+        self.read(|c| {
+            let mut st = c.prepare("SELECT omm, source, retrieved_ts FROM satellite_elements")?;
+            let rows: Vec<(String, String, f64)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<std::result::Result<_, _>>()?;
+            if rows.is_empty() { return Ok(None); }
+            let (src, ts) = (rows[0].1.clone(), rows[0].2);
+            Ok(Some((rows.into_iter().filter_map(|r| serde_json::from_str(&r.0).ok()).collect(), src, ts)))
+        }).await
+    }
+
+    pub fn add_positions(&self, ts: f64, rows: Vec<Value>) {
+        if rows.is_empty() { return; }
+        self.write(move |c| {
+            let mut st = c.prepare_cached("INSERT INTO satellite_positions (ts, norad_id, azimuth_deg, elevation_deg, range_km, latitude, longitude, altitude_km, quality) VALUES (?,?,?,?,?,?,?,?,'calculated')")?;
+            for v in rows {
+                st.execute(params![ts, v["norad_id"].as_i64(), v["azimuth_deg"].as_f64(), v["elevation_deg"].as_f64(), v["range_km"].as_f64(),
+                                   v["latitude"].as_f64(), v["longitude"].as_f64(), v["altitude_km"].as_f64()])?;
+            }
+            Ok(())
+        });
+    }
+
+    pub async fn positions_range(&self) -> Result<(Option<f64>, Option<f64>, i64)> {
+        self.read(|c| Ok(c.query_row("SELECT min(ts), max(ts), count(DISTINCT ts) FROM satellite_positions", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?)).await
+    }
+
+    pub async fn positions_at(&self, at: f64, window: f64) -> Result<(Option<f64>, Vec<Value>)> {
+        self.read(move |c| {
+            let ts: Option<f64> = c.query_row("SELECT ts FROM satellite_positions WHERE ts BETWEEN ?1 AND ?2 ORDER BY abs(ts - ?3) LIMIT 1",
+                                              params![at - window, at + window, at], |r| r.get(0)).optional()?;
+            let Some(ts) = ts else { return Ok((None, vec![])) };
+            let mut st = c.prepare("SELECT norad_id, azimuth_deg, elevation_deg, range_km, latitude, longitude, altitude_km, quality FROM satellite_positions WHERE ts = ?")?;
+            let rows = st.query_map([ts], |r| Ok(json!({"norad_id": r.get::<_, i64>(0)?, "azimuth_deg": r.get::<_, f64>(1)?, "elevation_deg": r.get::<_, f64>(2)?,
+                "range_km": r.get::<_, f64>(3)?, "latitude": r.get::<_, f64>(4)?, "longitude": r.get::<_, f64>(5)?, "altitude_km": r.get::<_, f64>(6)?,
+                "quality": r.get::<_, String>(7)?})))?.collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok((Some(ts), rows))
+        }).await
+    }
+
     pub fn add_event(&self, source: &str, kind: &str, severity: &str, message: &str, data: Option<Value>) -> Value {
         let ts = now();
         let ev = json!({"ts": ts, "source": source, "kind": kind, "severity": severity, "message": message, "data": data});

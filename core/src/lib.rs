@@ -9,5 +9,7 @@ pub mod dish;
 pub mod hub;
 pub mod metric;
 pub mod notify;
+pub mod maps;
 pub mod runtime;
+pub mod satellites;
 pub mod state;
