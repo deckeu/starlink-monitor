@@ -1,0 +1,219 @@
+//! Local REST + WebSocket API - same paths, parameters and JSON as the Python backend.
+use crate::config::{self, Settings, VERSION};
+use crate::metric::now;
+use crate::state::Ctx;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Query, Request, State};
+use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tower_http::cors::{AllowOrigin, CorsLayer};
+
+pub const ALLOWED_ORIGINS: [&str; 5] = ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost",
+                                        "http://localhost:1420", "http://127.0.0.1:1420"];
+
+type S = State<Arc<Ctx>>;
+
+fn detail(code: StatusCode, d: impl Into<Value>) -> Response {
+    (code, Json(json!({"detail": d.into()}))).into_response()
+}
+
+fn ct_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+async fn auth(State(ctx): S, req: Request, next: Next) -> Response {
+    let h = req.headers();
+    let tok = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+        .and_then(|v| if v.len() > 7 && v[..7].eq_ignore_ascii_case("bearer ") { Some(v[7..].to_string()) } else { None })
+        .or_else(|| h.get("x-token").and_then(|v| v.to_str().ok()).map(String::from))
+        .unwrap_or_default();
+    if tok.is_empty() || !ct_eq(&tok, &ctx.token) {
+        return detail(StatusCode::UNAUTHORIZED, "invalid or missing token");
+    }
+    next.run(req).await
+}
+
+pub fn router(ctx: Arc<Ctx>) -> Router {
+    let protected = Router::new()
+        .route("/health", get(health))
+        .route("/api/shutdown", post(shutdown))
+        .route("/api/diagnostics/client", post(client_log))
+        .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/dish/status", get(dish_status))
+        .route("/api/dish/metrics", get(|s: S| async move { snapshot(&s, "dish") }))
+        .route("/api/dish/history", get(|s: S, q: Query<HistQ>| async move { history(s, "dish", q).await }))
+        .route("/api/network/metrics", get(|s: S| async move { snapshot(&s, "network") }))
+        .route("/api/network/history", get(|s: S, q: Query<HistQ>| async move { history(s, "network", q).await }))
+        .route("/api/weather/current", get(|s: S| async move { snapshot(&s, "weather") }))
+        .route("/api/events", get(events))
+        .route_layer(middleware::from_fn_with_state(ctx.clone(), auth));
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::list(ALLOWED_ORIGINS.iter().map(|o| HeaderValue::from_static(o))))
+        .allow_methods([Method::GET, Method::PUT, Method::POST])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
+    Router::new()
+        .merge(protected)
+        .route("/ws/telemetry", get(ws_telemetry))
+        .fallback(|| async { detail(StatusCode::NOT_FOUND, "Not Found") })
+        .layer(cors)
+        .with_state(ctx)
+}
+
+// ---------------------------------------------------------------- health / lifecycle
+async fn health(State(ctx): S) -> Json<Value> {
+    let info = ctx.info();
+    Json(json!({"status": "ok", "version": VERSION, "uptime_s": ((now() - ctx.started) * 10.0).round() / 10.0,
+                "sources": ctx.health_json(), "location": ctx.location_status(),
+                "elements": json!({"count": 0, "source": null, "retrieved": null, "newest_epoch": null, "oldest_epoch": null,
+                                   "next_refresh_after": null, "last_error": null}),
+                "websocket_clients": ctx.hub.client_count(), "database": info["database"], "data_dir": info["data_dir"],
+                "config_file": info["config_file"], "backend": "rust"}))
+}
+
+async fn shutdown(State(ctx): S) -> Json<Value> {
+    let _ = ctx.shutdown_tx.send(true);
+    Json(json!({"ok": true}))
+}
+
+async fn client_log(Json(body): Json<Value>) -> Json<Value> {
+    let msg: String = body.get("message").map(|m| m.as_str().map(String::from).unwrap_or_else(|| m.to_string()))
+        .unwrap_or_default().chars().take(2000).collect();
+    match body.get("level").and_then(Value::as_str) {
+        Some("error") => tracing::error!(target: "frontend", "{msg}"),
+        Some("warn") => tracing::warn!(target: "frontend", "{msg}"),
+        _ => tracing::info!(target: "frontend", "{msg}"),
+    }
+    Json(json!({"ok": true}))
+}
+
+// ---------------------------------------------------------------- settings
+async fn get_settings(State(ctx): S) -> Json<Value> {
+    Json(json!({"settings": ctx.settings(), "location": ctx.location_status(),
+                "config_file": config::user_config_file().display().to_string(),
+                "dish_location": *ctx.dish_location.lock().unwrap()}))
+}
+
+async fn put_settings(State(ctx): S, body: Option<Json<Value>>) -> Response {
+    let Some(Json(body)) = body else { return detail(StatusCode::UNPROCESSABLE_ENTITY, json!([{"msg": "invalid JSON body"}])) };
+    let over = body.get("settings").cloned().unwrap_or(body);
+    let old = serde_json::to_value(ctx.settings()).unwrap_or(Value::Null);
+    let mut merged = old.clone();
+    config::deep_merge(&mut merged, &over);
+    let new = match Settings::from_json(merged) {
+        Ok(s) => s,
+        Err(errs) => return detail(StatusCode::UNPROCESSABLE_ENTITY, Value::Array(errs)),
+    };
+    let new_v = serde_json::to_value(&new).unwrap_or(Value::Null);
+    *ctx.settings.write().unwrap() = new.clone();
+    if let Err(e) = config::save_user_settings(&new) {
+        tracing::error!("saving settings failed: {e:#}");
+    }
+    ctx.db.save_settings_snapshot(new_v.to_string());
+    let mut changed = vec![];
+    config::diff(&old, &new_v, "", &mut changed);
+    ctx.event("settings", "diagnostic", "info", "Settings updated", Some(json!({"changed": changed})));
+    ctx.wake.notify_waiters(); // apply now instead of after the old interval
+    get_settings(State(ctx)).await.into_response()
+}
+
+// ---------------------------------------------------------------- telemetry
+async fn dish_status(State(ctx): S) -> Json<Value> {
+    let last = ctx.state.lock().unwrap().get("dish").and_then(|d| d.get("ts").cloned());
+    let health = ctx.health.lock().unwrap().get("dish").cloned().unwrap_or_default();
+    let i = ctx.dish.lock().unwrap();
+    Json(json!({"connected": i.connected, "target": i.target, "health": health, "status_adapter": i.status_health,
+                "last_poll": last, "raw": i.raw}))
+}
+
+fn snapshot(ctx: &Arc<Ctx>, name: &str) -> Json<Value> {
+    Json(ctx.state.lock().unwrap().get(name).cloned().unwrap_or(json!({"ts": null, "metrics": {}})))
+}
+
+#[derive(Deserialize)]
+struct HistQ { metric: Option<String>, since: Option<f64>, until: Option<f64>, limit: Option<i64> }
+
+async fn history(State(ctx): S, table: &'static str, Query(q): Query<HistQ>) -> Response {
+    let limit = q.limit.unwrap_or(5000);
+    if !(1..=50000).contains(&limit) {
+        return detail(StatusCode::UNPROCESSABLE_ENTITY, json!([{"loc": ["query", "limit"], "msg": "Input should be between 1 and 50000"}]));
+    }
+    let until = q.until.filter(|u| *u != 0.0).unwrap_or_else(now);
+    let since = q.since.unwrap_or(until - 3600.0);
+    match ctx.db.metric_history(table, q.metric, since, until, limit).await {
+        Ok(rows) => Json(json!({"since": since, "until": until, "samples": rows})).into_response(),
+        Err(e) => detail(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct EventsQ { since: Option<f64>, until: Option<f64>, limit: Option<i64> }
+
+async fn events(State(ctx): S, Query(q): Query<EventsQ>) -> Response {
+    let limit = q.limit.unwrap_or(500);
+    if !(1..=5000).contains(&limit) {
+        return detail(StatusCode::UNPROCESSABLE_ENTITY, json!([{"loc": ["query", "limit"], "msg": "Input should be between 1 and 5000"}]));
+    }
+    let until = q.until.filter(|u| *u != 0.0).unwrap_or_else(now);
+    let since = q.since.unwrap_or(until - 7.0 * 86400.0);
+    match ctx.db.events(since, until, limit).await {
+        Ok(rows) => Json(json!({"since": since, "until": until, "events": rows})).into_response(),
+        Err(e) => detail(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+// ---------------------------------------------------------------- live stream
+#[derive(Deserialize)]
+struct WsQ { token: Option<String> }
+
+async fn ws_telemetry(State(ctx): S, Query(q): Query<WsQ>, ws: WebSocketUpgrade) -> Response {
+    let ok = q.token.as_deref().map_or(false, |t| !t.is_empty() && ct_eq(t, &ctx.token));
+    ws.on_upgrade(move |socket| async move {
+        if ok { serve_ws(ctx, socket).await } else {
+            let mut s = socket;
+            let _ = s.send(Message::Close(Some(axum::extract::ws::CloseFrame { code: 4401, reason: "".into() }))).await;
+        }
+    })
+}
+
+async fn serve_ws(ctx: Arc<Ctx>, socket: WebSocket) {
+    use futures_util::{SinkExt, StreamExt};
+    let (mut tx, mut rx) = socket.split();
+    let client = ctx.hub.subscribe();
+    let (c2, h2) = (client.clone(), ctx.clone());
+    let recv = async move {
+        while let Some(Ok(msg)) = rx.next().await {
+            if let Message::Text(t) = msg {
+                if let Ok(v) = serde_json::from_str::<Value>(&t) {
+                    let op = v.get("op").and_then(Value::as_str).unwrap_or("");
+                    if op == "subscribe" || op == "unsubscribe" {
+                        let topic = v.get("topic").map(|t| t.as_str().map(String::from).unwrap_or_else(|| t.to_string())).unwrap_or_default();
+                        h2.hub.set_topic(&c2, &topic, op == "subscribe");
+                    }
+                }
+            } else if let Message::Close(_) = msg { break; }
+        }
+    };
+    let c3 = client.clone();
+    let snapshot = ctx.hub.snapshot();
+    let send = async move {
+        for m in snapshot {
+            if tx.send(Message::Text((*m).clone().into())).await.is_err() { return; }
+        }
+        loop {
+            let m = c3.next().await;
+            match tokio::time::timeout(std::time::Duration::from_secs(10), tx.send(Message::Text((*m).clone().into()))).await {
+                Ok(Ok(())) => {}
+                _ => return,
+            }
+        }
+    };
+    let mut stop = ctx.shutdown_rx.clone();
+    tokio::select! { _ = recv => {}, _ = send => {}, _ = stop.changed() => {} }
+    ctx.hub.unsubscribe(&client);
+}

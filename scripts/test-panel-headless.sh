@@ -38,11 +38,11 @@ import -window root "$OUT/reopen.png"
 # click through every page (panel-relative nav x positions), screenshot each
 px=$(xwininfo -id "$win" | awk '/Absolute upper-left X/{print $NF}')
 i=0
-for name in Overview Satellites Network History Settings; do
-  xdotool mousemove $((px + 105 + i * 98)) 55 click 1; sleep 2.5
+for name in Overview Satellites Alignment Network History Settings; do      # 6 tabs, ~82 px apart
+  xdotool mousemove $((px + 83 + i * 82)) 55 click 1; sleep 2.5
   import -window root -crop 560x1440+$((px - 20))+0 "$OUT/page-$name.png"; i=$((i + 1))
 done
-xdotool mousemove $((px + 105 + 98)) 55 click 1; sleep 1.5          # Satellites: pick a satellite row
+xdotool mousemove $((px + 165)) 55 click 1; sleep 1.5                # Satellites: pick a satellite row
 xdotool mousemove $((px + 120)) 700 click 1; sleep 3
 import -window root -crop 560x1440+$((px - 20))+0 "$OUT/page-Satellites-selected.png"
 grep '^\[slide\]' "$OUT/app.log" | awk 'NR%8==1' | head -20 > "$OUT/slide.txt"
