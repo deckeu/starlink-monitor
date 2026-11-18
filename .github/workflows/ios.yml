@@ -81,21 +81,21 @@ jobs:
             xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" -b
             xcrun simctl install "$udid" "$app"
             xcrun simctl launch "$udid" "$bid"
-            sleep 30
-            xcrun simctl io "$udid" screenshot "shots/${dev// /_}.png"
+            sleep 15; xcrun simctl io "$udid" screenshot "shots/early-${dev// /_}.png"
+            sleep 45; xcrun simctl io "$udid" screenshot "shots/${dev// /_}.png"
             xcrun simctl spawn "$udid" log show --last 2m --style compact \
               --predicate 'process == "Starlink Monitor" OR subsystem CONTAINS "starlink"' 2>/dev/null \
               | grep -iE 'ready on|backend|error|panic|localhost|webview' | tail -25 || true
             # the app's own logs in its sandbox (shell.log, backend.log)
             d=$(xcrun simctl get_app_container "$udid" "$bid" data 2>/dev/null || true)
-            [ -n "$d" ] && find "$d" -name '*.log' -exec sh -c 'echo "== $1"; tail -15 "$1"' _ {} \; || true
+            [ -n "$d" ] && find "$d" -name '*.log' -exec sh -c 'echo "== $1"; tail -40 "$1"' _ {} \; || true
             xcrun simctl shutdown "$udid"
           done
           ls -l shots
           python3 - <<'E'
           import glob, struct, zlib, sys
           # tiny PNG check without PIL: a black screen compresses to a very small file
-          bad = [f for f in glob.glob("shots/*.png") if __import__("os").path.getsize(f) < 150_000]
+          bad = [f for f in glob.glob("shots/*.png") if "early-" not in f and __import__("os").path.getsize(f) < 150_000]
           if bad: print("::error::screens look empty (black):", bad); sys.exit(1)
           E
       - uses: actions/upload-artifact@v4

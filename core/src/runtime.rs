@@ -55,7 +55,9 @@ pub struct Running {
 /// Start everything on `127.0.0.1:port` (0 = any free port; loopback only).
 pub async fn start(token: String, port: u16) -> Result<Running> {
     let settings = config::load_settings()?;
+    tracing::info!(target: "backend", "settings loaded from {}", config::user_config_file().display());
     let db = Db::open(data_dir().join("starlink-monitor.db"))?;
+    tracing::info!(target: "backend", "database open");
     let ctx = Arc::new(Ctx::new(settings, db, token));
     {
         let (w1, w2, w3) = (Arc::downgrade(&ctx), Arc::downgrade(&ctx), Arc::downgrade(&ctx));

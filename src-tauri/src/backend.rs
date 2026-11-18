@@ -121,15 +121,20 @@ impl Backend {
 
     /// The Rust backend inside this process.
     fn start_inproc(&self) {
+        // Never block the caller (the app's setup on the main thread: a blocked main thread is a
+        // black window, and iOS kills apps that do not finish launching quickly). The UI waits
+        // for the backend through `backend_info` instead.
         let me = self.clone();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let h = thread::Builder::new().name("backend".into()).spawn(move || {
+            crate::applog!("[backend] starting in-process");
             let rt = match tokio::runtime::Builder::new_multi_thread().worker_threads(4).thread_name("backend-rt").enable_all().build() {
                 Ok(rt) => rt,
                 Err(e) => { let _ = ready_tx.send(Err(format!("tokio runtime: {e}"))); return; }
             };
             rt.block_on(async move {
                 starlink_core::runtime::init_logging();
+                crate::applog!("[backend] runtime up, data dir {}", starlink_core::config::data_dir().display());
                 match starlink_core::runtime::start(me.token.clone(), 0).await {
                     Ok(running) => {
                         let _ = ready_tx.send(Ok((running.port, running.ctx.shutdown_tx.clone())));
@@ -139,24 +144,28 @@ impl Backend {
                 }
             });
         }).expect("backend thread");
-        match ready_rx.recv_timeout(Duration::from_secs(30)) {
-            Ok(Ok((port, stop))) => {
-                let (m, cv) = &*self.inner;
-                let mut g = m.lock().unwrap();
-                g.info = Some(BackendInfo { port, token: self.token.clone(), restarts: 0 });
-                g.inproc = Some((stop, h));
-                cv.notify_all();
-                crate::applog!("[backend] ready on 127.0.0.1:{port} (in-process, starlink-core {})", starlink_core::config::VERSION);
+        let me = self.clone();
+        thread::Builder::new().name("backend-ready".into()).spawn(move || {
+            let r = ready_rx.recv_timeout(Duration::from_secs(60));
+            let (m, cv) = &*me.inner;
+            let mut g = m.lock().unwrap();
+            match r {
+                Ok(Ok((port, stop))) => {
+                    g.info = Some(BackendInfo { port, token: me.token.clone(), restarts: 0 });
+                    g.inproc = Some((stop, h));
+                    crate::applog!("[backend] ready on 127.0.0.1:{port} (in-process, starlink-core {})", starlink_core::config::VERSION);
+                }
+                Ok(Err(e)) => {
+                    crate::applog!("[backend] cannot start: {e}");
+                    g.last_error = Some(format!("cannot start backend: {e}"));
+                }
+                Err(_) => {
+                    crate::applog!("[backend] not ready after 60 s");
+                    g.last_error = Some("backend did not start within 60 s".into());
+                }
             }
-            Ok(Err(e)) => {
-                crate::applog!("[backend] cannot start: {e}");
-                self.inner.0.lock().unwrap().last_error = Some(format!("cannot start backend: {e}"));
-            }
-            Err(_) => {
-                crate::applog!("[backend] not ready after 30 s");
-                self.inner.0.lock().unwrap().last_error = Some("backend did not start within 30 s".into());
-            }
-        }
+            cv.notify_all();
+        }).expect("backend-ready thread");
     }
 
     fn supervise(&self) {
