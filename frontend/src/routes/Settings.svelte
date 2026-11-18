@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { isTauri } from "@tauri-apps/api/core";
+  import { isMobile } from "../lib/platform";
   import { enable as autoOn, disable as autoOff, isEnabled as autoIs } from "@tauri-apps/plugin-autostart";
   import { api } from "../lib/api/client";
   import { ago } from "../lib/format";
@@ -27,7 +28,7 @@
   }
   let autostart = $state<boolean | null>(null);
   let autoErr = $state("");
-  onMount(() => { load(); if (isTauri()) autoIs().then((v) => (autostart = v)).catch((e) => (autoErr = String(e))); });
+  onMount(() => { load(); if (isTauri() && !isMobile) autoIs().then((v) => (autostart = v)).catch((e) => (autoErr = String(e))); });
   async function setAutostart(on: boolean) {
     autoErr = "";
     try { on ? await autoOn() : await autoOff(); autostart = await autoIs(); }
@@ -164,7 +165,7 @@
     <label>Optimal band ±°<input type="number" step="0.1" bind:value={s.alignment.optimal_band_deg} /></label>
   </div>
 
-  {#if isTauri()}
+  {#if isTauri() && !isMobile}
   <h2>Startup</h2>
   <div class="card">
     <label class="check"><input type="checkbox" checked={!!autostart} disabled={autostart === null}

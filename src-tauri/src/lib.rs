@@ -1,15 +1,25 @@
 mod applog;
 mod backend;
+#[cfg(desktop)]
 mod panel;
 
 use backend::{Backend, BackendInfo};
+#[cfg(desktop)]
 use std::sync::Mutex;
+#[cfg(desktop)]
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(desktop)]
+use std::time::Instant;
+#[cfg(desktop)]
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+#[cfg(desktop)]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
+#[cfg(desktop)]
+use tauri::WindowEvent;
+use tauri::{AppHandle, Manager, RunEvent, State};
 
+#[cfg(desktop)]
 struct Resize {
     last: Mutex<Option<(Instant, u32)>>,
 }
@@ -26,7 +36,10 @@ async fn backend_info(backend: State<'_, Backend>) -> Result<BackendInfo, String
 /// Hide the panel (slides out). Collectors keep running in the backend.
 #[tauri::command]
 fn panel_hide(app: AppHandle) {
+    #[cfg(desktop)]
     panel::hide(&app);
+    #[cfg(mobile)]
+    let _ = app; // full-screen app: nothing to hide
 }
 
 /// Explicit Exit: stop the backend cleanly, then quit.
@@ -35,12 +48,16 @@ fn app_exit(app: AppHandle) {
     app.exit(0);
 }
 
+#[cfg(desktop)]
 const TRAY_NORMAL: &[u8] = include_bytes!("../icons/tray-normal.png");
+#[cfg(desktop)]
 const TRAY_PENDING: &[u8] = include_bytes!("../icons/tray-pending.png");
 
+#[cfg(desktop)]
 /// Tray status line (first menu entry, informational).
 struct TrayStatus(MenuItem<tauri::Wry>);
 
+#[cfg(desktop)]
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "Checking for dish updates…", false, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "Show / hide panel", true, None::<&str>)?;
@@ -67,6 +84,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+#[cfg(desktop)]
 /// Firmware-update badge: every 15 s ask the backend whether an update is pending and show
 /// the tray icon with a yellow "!" (plus the reboot time as the first menu line) while it is.
 /// Runs in Rust, so it works while the panel (webview) is hidden.
@@ -103,55 +121,39 @@ fn watch_updates(app: AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    applog::init();
-    applog!("[shell] Starlink Monitor {} starting ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
-    let start_hidden = std::env::var("STARLINK_START_HIDDEN").is_ok() || std::env::args().any(|a| a == "--hidden");
-    let app = tauri::Builder::default()
-        // One instance per user: launching again shows the running panel (or, with --quit,
-        // exits it cleanly) instead of starting a second backend on the same database.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            if argv.iter().any(|a| a == "--quit") {
-                app.exit(0);
-            } else if !argv.iter().any(|a| a == "--hidden") {
-                panel::show(app);
-            }
-        }))
+    #[cfg(mobile)]
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init());
+    #[cfg(desktop)]
+    let builder = desktop_plugins(tauri::Builder::default()).manage(Resize { last: Mutex::new(None) });
+    let app = builder
         .plugin(tauri_plugin_opener::init())
-        // "Start at login" (Settings): XDG autostart entry on Linux, Run key on Windows; the
-        // login launch starts hidden in the tray with collectors running.
-        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
-        .manage(Resize { last: Mutex::new(None) })
         .invoke_handler(tauri::generate_handler![backend_info, panel_hide, app_exit])
         .setup(move |app| {
             let handle = app.handle().clone();
+            #[cfg(mobile)]
+            {
+                // app sandbox: <app data>/config + <app data>/data (backend), logs inside data
+                let base = app.path().app_data_dir()?;
+                starlink_core::config::set_base_dir(base.clone());
+                applog::set_dir(base.join("data"));
+            }
+            applog::init();
+            applog!("[shell] Starlink Monitor {} starting ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
+            #[cfg(mobile)]
+            mobile_notifications(&handle);
+            #[cfg(desktop)]
             if std::env::args().any(|a| a == "--quit") {
                 handle.exit(0); // --quit with no running instance: nothing to stop
                 return Ok(());
             }
             app.manage(Backend::start(app.path().resource_dir().ok()));
-            // SIGTERM/SIGINT/SIGHUP (logout, systemctl stop, Ctrl-C): the normal Exit path, so the
-            // in-process backend flushes its pending database writes before the process ends
-            #[cfg(unix)]
-            {
-                let h = handle.clone();
-                let mut sigs = signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT,
-                                                                    signal_hook::consts::SIGHUP])?;
-                std::thread::Builder::new().name("signals".into()).spawn(move || {
-                    if let Some(sig) = sigs.forever().next() {
-                        applog!("[shell] signal {sig}: exiting");
-                        h.exit(0);
-                    }
-                })?;
-            }
-            panel::load_width(&handle);
-            build_tray(&handle)?;
-            watch_updates(handle.clone());
-            if !start_hidden {
-                panel::show(&handle);
-            }
+            #[cfg(desktop)]
+            desktop_setup(&handle)?;
             Ok(())
-        })
-        .on_window_event(|win, ev| match ev {
+        });
+    #[cfg(desktop)]
+    let app = app.on_window_event(|win, ev| match ev {
             // closing the window = hide to tray; collectors keep running
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
@@ -182,9 +184,8 @@ pub fn run() {
                 });
             }
             _ => {}
-        })
-        .build(tauri::generate_context!())
-        .expect("error while building tauri application");
+        });
+    let app = app.build(tauri::generate_context!()).expect("error while building tauri application");
 
     app.run(|app, ev| {
         if let RunEvent::Exit = ev {
@@ -193,4 +194,62 @@ pub fn run() {
             }
         }
     });
+}
+
+/// Desktop: one instance per user, "Start at login".
+#[cfg(desktop)]
+fn desktop_plugins(b: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    // launching again shows the running panel (or, with --quit, exits it cleanly) instead of
+    // starting a second backend on the same database
+    b.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        if argv.iter().any(|a| a == "--quit") {
+            app.exit(0);
+        } else if !argv.iter().any(|a| a == "--hidden") {
+            panel::show(app);
+        }
+    }))
+    // XDG autostart entry on Linux, Run key on Windows; the login launch starts hidden in the tray
+    .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
+}
+
+/// Desktop: signals, panel, tray, update badge.
+#[cfg(desktop)]
+fn desktop_setup(handle: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    // SIGTERM/SIGINT/SIGHUP (logout, systemctl stop, Ctrl-C): the normal Exit path, so the
+    // in-process backend flushes its pending database writes before the process ends
+    #[cfg(unix)]
+    {
+        let h = handle.clone();
+        let mut sigs = signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT,
+                                                            signal_hook::consts::SIGHUP])?;
+        std::thread::Builder::new().name("signals".into()).spawn(move || {
+            if let Some(sig) = sigs.forever().next() {
+                applog!("[shell] signal {sig}: exiting");
+                h.exit(0);
+            }
+        })?;
+    }
+    let start_hidden = std::env::var("STARLINK_START_HIDDEN").is_ok() || std::env::args().any(|a| a == "--hidden");
+    panel::load_width(handle);
+    build_tray(handle)?;
+    watch_updates(handle.clone());
+    if !start_hidden {
+        panel::show(handle);
+    }
+    Ok(())
+}
+
+/// Mobile: firmware-update alerts as OS notifications (no tray, no notify-send/toasts).
+#[cfg(mobile)]
+fn mobile_notifications(handle: &AppHandle) {
+    use tauri_plugin_notification::{NotificationExt, PermissionState};
+    let n = handle.notification();
+    if !matches!(n.permission_state(), Ok(PermissionState::Granted)) {
+        let r = n.request_permission();
+        applog!("[shell] notification permission: {r:?}");
+    }
+    let h = handle.clone();
+    starlink_core::notify::set_desktop_sink(Box::new(move |title, body, _persistent, _sound| {
+        h.notification().builder().title(title).body(body).show().map_err(|e| e.to_string())
+    }));
 }

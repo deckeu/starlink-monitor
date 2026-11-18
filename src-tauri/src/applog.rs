@@ -10,8 +10,18 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 static FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
+static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Mobile: the app sandbox data dir (there is no HOME / XDG there).
+#[allow(dead_code)]
+pub fn set_dir(d: PathBuf) {
+    let _ = DIR.set(d);
+}
 
 pub fn data_dir() -> Option<PathBuf> {
+    if let Some(d) = DIR.get() {
+        return Some(d.clone());
+    }
     if let Some(d) = std::env::var_os("STARLINK_MONITOR_DATA_DIR") {
         return Some(PathBuf::from(d));
     }
