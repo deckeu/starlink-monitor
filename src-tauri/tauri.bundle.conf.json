@@ -6,7 +6,6 @@
     "category": "Utility",
     "shortDescription": "Starlink dish, satellite and network monitor",
     "longDescription": "Local-first Starlink monitor: dish diagnostics (local Device API), calculated satellite positions (CelesTrak OMM), network probes, weather context and history.",
-    "resources": { "binaries/starlink-backend/": "binaries/starlink-backend/" },
     "linux": {
       "deb": { "depends": ["libwebkit2gtk-4.1-0", "libayatana-appindicator3-1"] },
       "rpm": { "depends": ["webkit2gtk4.1", "libappindicator-gtk3"] },

@@ -129,6 +129,20 @@ pub fn run() {
                 return Ok(());
             }
             app.manage(Backend::start(app.path().resource_dir().ok()));
+            // SIGTERM/SIGINT/SIGHUP (logout, systemctl stop, Ctrl-C): the normal Exit path, so the
+            // in-process backend flushes its pending database writes before the process ends
+            #[cfg(unix)]
+            {
+                let h = handle.clone();
+                let mut sigs = signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT,
+                                                                    signal_hook::consts::SIGHUP])?;
+                std::thread::Builder::new().name("signals".into()).spawn(move || {
+                    if let Some(sig) = sigs.forever().next() {
+                        applog!("[shell] signal {sig}: exiting");
+                        h.exit(0);
+                    }
+                })?;
+            }
             panel::load_width(&handle);
             build_tray(&handle)?;
             watch_updates(handle.clone());

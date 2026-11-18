@@ -117,7 +117,7 @@ pub fn desktop(title: &str, body: &str, persistent: bool, sound: bool) -> Result
     #[cfg(not(windows))]
     {
         if sound { std::thread::spawn(play_sound); }
-        let icon = icon_path().unwrap_or_else(|| "network-wireless".into());
+        let icon = icon_path().unwrap_or_else(|| "starlink-monitor".into()); // packaged: hicolor theme icon
         if which("notify-send") {
             let mut a = vec!["--app-name=Starlink Monitor".to_string(), format!("--icon={icon}"),
                              format!("--urgency={}", if persistent { "critical" } else { "normal" })];

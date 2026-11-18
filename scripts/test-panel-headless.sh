@@ -24,14 +24,17 @@ import -window root "$OUT/open.png"
 # toggle through the tray menu over the PRIVATE session bus
 item=$(busctl --user get-property org.kde.StatusNotifierWatcher /StatusNotifierWatcher org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems 2>/dev/null | tr ' ' '\n' | grep -i tray_app | tr -d '"')
 echo "tray item on private bus: ${item:-none (no StatusNotifierWatcher in the test session)}"
-toggle() { gdbus call --session --dest "$1" --object-path "$2" --method com.canonical.dbusmenu.Event -- 2 clicked '<"">' 0 >/dev/null 2>&1; }
+# menu item id of "Show / hide panel" (ids shift when entries are added above it)
+toggle_id() { gdbus call --session --dest "$1" --object-path "$2" --method com.canonical.dbusmenu.GetLayout -- 0 -1 '[]' 2>/dev/null \
+                | grep -oP '\((\d+), \{[^}]*Show / hide panel' | grep -oP '^\(\K\d+'; }
+toggle() { gdbus call --session --dest "$1" --object-path "$2" --method com.canonical.dbusmenu.Event -- "${TID:=$(toggle_id "$1" "$2")}" clicked '<"">' 0 >/dev/null 2>&1; }
 if [ -z "$item" ]; then   # find the dbusmenu object directly
   for s in $(busctl --user list --no-legend | awk '{print $1}' | grep '^:'); do
     p=$(busctl --user tree "$s" 2>/dev/null | grep -oE '/org/ayatana/NotificationItem/[^ ]*/Menu' | head -1)
     [ -n "$p" ] && { svc=$s; mp=$p; break; }
   done
 else svc=${item%%/*}; mp=/${item#*/}/Menu; fi
-echo "menu: ${svc:-?} ${mp:-?}"
+echo "menu: ${svc:-?} ${mp:-?} (toggle item $(toggle_id "$svc" "$mp"))"
 echo -n "close:  "; toggle "$svc" "$mp"; sample; sleep 0.5
 echo -n "reopen: "; toggle "$svc" "$mp"; sample; sleep 0.6
 import -window root "$OUT/reopen.png"
@@ -46,5 +49,5 @@ xdotool mousemove $((px + 165)) 55 click 1; sleep 1.5                # Satellite
 xdotool mousemove $((px + 120)) 700 click 1; sleep 3
 import -window root -crop 560x1440+$((px - 20))+0 "$OUT/page-Satellites-selected.png"
 grep '^\[slide\]' "$OUT/app.log" | awk 'NR%8==1' | head -20 > "$OUT/slide.txt"
-kill -TERM $APP; sleep 3
+kill -TERM $APP; for _ in $(seq 1 100); do kill -0 $APP 2>/dev/null || break; sleep 0.1; done
 grep -E 'stopped cleanly|did not stop' "$OUT/app.log" | tail -1

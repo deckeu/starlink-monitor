@@ -1,4 +1,11 @@
-//! Supervises the Python backend (spec §2 "Tauri sidecar").
+//! Runs the backend.
+//!
+//! Default: the Rust backend (`starlink-core`) IN-PROCESS, on its own Tokio runtime thread. It
+//! serves the same loopback REST/WebSocket API as before (127.0.0.1, OS-assigned port, random
+//! per-launch token), so the UI is unchanged; there is no sidecar process to bundle or orphan.
+//!
+//! `STARLINK_BACKEND_CMD` (or `STARLINK_BACKEND=python` in debug builds: the repository's
+//! Python backend) starts an external backend process instead, supervised as below:
 //!
 //! * Generates a random per-launch token and passes it in the environment (never argv).
 //! * The backend binds 127.0.0.1 on an OS-assigned port and prints
@@ -24,6 +31,7 @@ pub struct BackendInfo {
 #[derive(Default)]
 struct Inner {
     child: Option<Child>,
+    inproc: Option<(tokio::sync::watch::Sender<bool>, thread::JoinHandle<()>)>,
     info: Option<BackendInfo>,
     restarts: u32,
     shutting_down: bool,
@@ -100,9 +108,55 @@ impl Backend {
     pub fn start(resource_dir: Option<PathBuf>) -> Backend {
         let b = Backend { inner: Arc::new((Mutex::new(Inner::default()), Condvar::new())), token: random_token(),
                           resource_dir };
-        let sup = b.clone();
-        thread::Builder::new().name("backend-supervisor".into()).spawn(move || sup.supervise()).unwrap();
+        let external = std::env::var_os("STARLINK_BACKEND_CMD").is_some()
+            || (cfg!(debug_assertions) && std::env::var("STARLINK_BACKEND").as_deref() == Ok("python"));
+        if external {
+            let sup = b.clone();
+            thread::Builder::new().name("backend-supervisor".into()).spawn(move || sup.supervise()).unwrap();
+        } else {
+            b.start_inproc();
+        }
         b
+    }
+
+    /// The Rust backend inside this process.
+    fn start_inproc(&self) {
+        let me = self.clone();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let h = thread::Builder::new().name("backend".into()).spawn(move || {
+            let rt = match tokio::runtime::Builder::new_multi_thread().worker_threads(4).thread_name("backend-rt").enable_all().build() {
+                Ok(rt) => rt,
+                Err(e) => { let _ = ready_tx.send(Err(format!("tokio runtime: {e}"))); return; }
+            };
+            rt.block_on(async move {
+                starlink_core::runtime::init_logging();
+                match starlink_core::runtime::start(me.token.clone(), 0).await {
+                    Ok(running) => {
+                        let _ = ready_tx.send(Ok((running.port, running.ctx.shutdown_tx.clone())));
+                        running.wait().await; // until shutdown; flushes the database
+                    }
+                    Err(e) => { let _ = ready_tx.send(Err(format!("{e:#}"))); }
+                }
+            });
+        }).expect("backend thread");
+        match ready_rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(Ok((port, stop))) => {
+                let (m, cv) = &*self.inner;
+                let mut g = m.lock().unwrap();
+                g.info = Some(BackendInfo { port, token: self.token.clone(), restarts: 0 });
+                g.inproc = Some((stop, h));
+                cv.notify_all();
+                crate::applog!("[backend] ready on 127.0.0.1:{port} (in-process, starlink-core {})", starlink_core::config::VERSION);
+            }
+            Ok(Err(e)) => {
+                crate::applog!("[backend] cannot start: {e}");
+                self.inner.0.lock().unwrap().last_error = Some(format!("cannot start backend: {e}"));
+            }
+            Err(_) => {
+                crate::applog!("[backend] not ready after 30 s");
+                self.inner.0.lock().unwrap().last_error = Some("backend did not start within 30 s".into());
+            }
+        }
     }
 
     fn supervise(&self) {
@@ -271,6 +325,19 @@ fn stderr_target() -> Stdio {
 
     /// Graceful shutdown: API request (+ SIGTERM on Unix), wait up to 8 s, then kill.
     pub fn shutdown(&self) {
+        let inproc = self.inner.0.lock().unwrap().inproc.take();
+        if let Some((stop, h)) = inproc {
+            {
+                let mut g = self.inner.0.lock().unwrap();
+                g.shutting_down = true;
+                g.info = None;
+            }
+            let _ = stop.send(true);
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !h.is_finished() && Instant::now() < deadline { thread::sleep(Duration::from_millis(50)); }
+            crate::applog!("[backend] {}", if h.is_finished() { "stopped cleanly" } else { "did not stop within 8 s; exiting anyway" });
+            return;
+        }
         let child = {
             let mut g = self.inner.0.lock().unwrap();
             g.shutting_down = true;

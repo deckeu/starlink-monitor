@@ -78,18 +78,20 @@ pub async fn start(token: String, port: u16) -> Result<Running> {
     ctx.event("backend", "diagnostic", "info", "Backend started", Some(serde_json::json!({"version": VERSION, "backend": "rust"})));
     tracing::info!(target: "backend", "ready");
     crate::satellites::load_cached(&ctx, &ctx.sats).await;
+    let c = &ctx;
     let collectors = vec![
-        tokio::spawn(crate::satellites::run_elements(ctx.clone(), ctx.sats.clone())),
-        tokio::spawn(crate::satellites::run_positions(ctx.clone(), ctx.sats.clone())),
-        tokio::spawn(crate::satellites::run_sky(ctx.clone(), ctx.sats.clone())),
-        tokio::spawn(DishCollector::new(ctx.clone()).run()),
-        tokio::spawn(crate::collectors::alignment::run_sampler(ctx.clone())),
-        tokio::spawn(crate::collectors::alignment::run_calibration(ctx.clone())),
-        tokio::spawn(retention(ctx.clone())),
-        tokio::spawn(crate::collectors::network::run_network(ctx.clone())),
-        tokio::spawn(crate::collectors::network::run_throughput(ctx.clone())),
-        tokio::spawn(crate::collectors::network::run_weather(ctx.clone())),
+        supervised(c, "celestrak", |x| crate::satellites::run_elements(x.clone(), x.sats.clone())),
+        supervised(c, "positions", |x| crate::satellites::run_positions(x.clone(), x.sats.clone())),
+        supervised(c, "sky", |x| crate::satellites::run_sky(x.clone(), x.sats.clone())),
+        supervised(c, "dish", |x| DishCollector::new(x).run()),
+        supervised(c, "alignment", crate::collectors::alignment::run_sampler),
+        supervised(c, "calibration", crate::collectors::alignment::run_calibration),
+        supervised(c, "retention", retention),
+        supervised(c, "network", crate::collectors::network::run_network),
+        supervised(c, "throughput", crate::collectors::network::run_throughput),
+        supervised(c, "weather", crate::collectors::network::run_weather),
     ];
+
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let port = listener.local_addr()?.port();
     let app = crate::api::router(ctx.clone());
@@ -129,4 +131,26 @@ async fn retention(ctx: Arc<Ctx>) {
         ctx.set_health("retention", |h| { h.insert("status".into(), serde_json::json!("ok")); h.insert("last_success".into(), serde_json::json!(t)); });
         tokio::select! { _ = tokio::time::sleep(std::time::Duration::from_secs(840)) => {}, _ = stop.changed() => { break; } }
     }
+}
+
+/// Run a collector; if it panics (a bug), log it as an event and start it again after 5 s, so one
+/// failing collector never takes the backend (or, in-process, the whole app) down.
+fn supervised<F, Fut>(ctx: &Arc<Ctx>, name: &'static str, make: F) -> tokio::task::JoinHandle<()>
+where F: Fn(Arc<Ctx>) -> Fut + Send + Sync + 'static, Fut: std::future::Future<Output = ()> + Send + 'static {
+    let ctx = ctx.clone();
+    tokio::spawn(async move {
+        loop {
+            let r = tokio::spawn(make(ctx.clone())).await;
+            match r {
+                Err(e) if e.is_panic() && !ctx.shutting_down() => {
+                    let p = e.into_panic();
+                    let msg = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                    tracing::error!(target: "backend", "collector {name} crashed: {msg} - restarting in 5 s");
+                    ctx.event(name, "collector", "error", &format!("{name} collector crashed ({msg}); restarted"), None);
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+                _ => break,
+            }
+        }
+    })
 }
