@@ -246,11 +246,16 @@ fn desktop_setup(handle: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(mobile)]
 fn mobile_notifications(handle: &AppHandle) {
     use tauri_plugin_notification::{NotificationExt, PermissionState};
-    let n = handle.notification();
-    if !matches!(n.permission_state(), Ok(PermissionState::Granted)) {
-        let r = n.request_permission();
-        applog!("[shell] notification permission: {r:?}");
-    }
+    // Off the main thread: these plugin calls are synchronous and are answered ON the main
+    // thread on iOS, so calling them from setup (main thread) deadlocks the app (black screen).
+    let h = handle.clone();
+    std::thread::Builder::new().name("notify-permission".into()).spawn(move || {
+        let n = h.notification();
+        if !matches!(n.permission_state(), Ok(PermissionState::Granted)) {
+            let r = n.request_permission();
+            applog!("[shell] notification permission: {r:?}");
+        }
+    }).ok();
     let h = handle.clone();
     starlink_core::notify::set_desktop_sink(Box::new(move |title, body, _persistent, _sound| {
         h.notification().builder().title(title).body(body).show().map_err(|e| e.to_string())
