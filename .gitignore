@@ -25,3 +25,4 @@ backend/app/generated/device_pb2*.pyi
 *.log
 backend/build/
 backend/*.spec
+dist-mobile/

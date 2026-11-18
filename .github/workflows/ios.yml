@@ -23,10 +23,31 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Generate Xcode project
         run: bunx tauri ios init --ci
+      - name: Rust library for device + simulator (instead of Xcode's "Build Rust Code" phase)
+        # That phase runs `tauri ios xcode-script`, which only works while `tauri ios build` is
+        # running (and that one insists on code signing). Build the static lib with cargo and put
+        # it where the Xcode project links it from; the phase is turned into a no-op.
+        run: |
+          set -euo pipefail
+          bun run build                                   # frontend; embedded into the Rust lib
+          cd src-tauri
+          cargo build --lib --release --target aarch64-apple-ios
+          cargo build --lib --target aarch64-apple-ios-sim
+          ext=gen/apple/Externals/arm64
+          mkdir -p $ext/release $ext/debug
+          cp target/aarch64-apple-ios/release/libstarlink_monitor_lib.a $ext/release/libapp.a
+          cp target/aarch64-apple-ios-sim/debug/libstarlink_monitor_lib.a $ext/debug/libapp.a
+          python3 - <<'E'
+          import glob, re
+          p = glob.glob("gen/apple/*.xcodeproj/project.pbxproj")[0]
+          s = open(p).read()
+          s2, n = re.subn(r'shellScript = "[^"]*xcode-script[^"]*";', 'shellScript = "exit 0";', s)
+          print("neutralized build phases:", n); assert n >= 1
+          open(p, "w").write(s2)
+          E
       - name: Unsigned device build (.ipa)
         run: |
           set -euo pipefail
-          bun run build                                   # frontend once; xcode-script reuses dist
           proj=$(ls -d src-tauri/gen/apple/*.xcodeproj | head -1)
           scheme=$(basename "$proj" .xcodeproj)_iOS
           xcodebuild -project "$proj" -scheme "$scheme" -configuration release -sdk iphoneos \
