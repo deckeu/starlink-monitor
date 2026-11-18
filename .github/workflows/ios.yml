@@ -1,0 +1,73 @@
+# iPhone + iPad build (R7): unsigned .ipa for sideloading (Sideloadly / AltStore re-sign it with
+# the user's Apple ID), plus simulator screenshots on an iPhone and an iPad.
+# The Xcode project is generated here (`tauri ios init` needs macOS); the Rust backend
+# (core/) is the same one the desktop and Android apps run.
+name: ios-build
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "aarch64-apple-ios,aarch64-apple-ios-sim" }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "src-tauri -> target" }
+      - run: bun install --frozen-lockfile
+      - name: Generate Xcode project
+        run: bunx tauri ios init --ci
+      - name: Unsigned device build (.ipa)
+        run: |
+          set -euo pipefail
+          bun run build                                   # frontend once; xcode-script reuses dist
+          proj=$(ls -d src-tauri/gen/apple/*.xcodeproj | head -1)
+          scheme=$(basename "$proj" .xcodeproj)_iOS
+          xcodebuild -project "$proj" -scheme "$scheme" -configuration release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build/dev ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tail -40
+          app=$(find build/dev/Build/Products -maxdepth 2 -name '*.app' -path '*iphoneos*' | head -1)
+          echo "app bundle: $app"; du -sh "$app"
+          v=$(jq -r .version src-tauri/tauri.conf.json)
+          rm -rf Payload && mkdir Payload && cp -R "$app" Payload/
+          zip -qry "starlink-monitor_${v}_unsigned.ipa" Payload
+          ls -lh *.ipa
+      - name: Simulator build + screenshots (iPhone, iPad)
+        run: |
+          set -euo pipefail
+          proj=$(ls -d src-tauri/gen/apple/*.xcodeproj | head -1)
+          scheme=$(basename "$proj" .xcodeproj)_iOS
+          xcodebuild -project "$proj" -scheme "$scheme" -configuration debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO build | tail -20
+          app=$(find build/sim/Build/Products -maxdepth 2 -name '*.app' -path '*iphonesimulator*' | head -1)
+          bid=$(jq -r .identifier src-tauri/tauri.conf.json)
+          mkdir -p shots
+          for dev in "iPhone 16 Pro" "iPad Pro 13-inch (M4)"; do
+            udid=$(xcrun simctl list devices available -j | jq -r --arg n "$dev" '[.devices[][] | select(.name==$n)][0].udid')
+            [ "$udid" = null ] && { echo "no simulator named $dev"; xcrun simctl list devices available | head -40; continue; }
+            xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" -b
+            xcrun simctl install "$udid" "$app"
+            xcrun simctl launch "$udid" "$bid"
+            sleep 30
+            xcrun simctl io "$udid" screenshot "shots/${dev// /_}.png"
+            xcrun simctl spawn "$udid" log show --last 2m --predicate "process CONTAINS 'starlink'" 2>/dev/null \
+              | grep -E 'ready on|backend|ERROR|panic' | tail -20 || true
+            xcrun simctl shutdown "$udid"
+          done
+          ls -l shots
+      - uses: actions/upload-artifact@v4
+        with: { name: ios-unsigned-ipa, path: "*.ipa" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: ios-simulator-screenshots, path: shots/ }
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release upload "${{ github.ref_name }}" *.ipa --clobber --repo "${{ github.repository }}"
