@@ -47,7 +47,7 @@ pub async fn run_sampler(ctx: Arc<Ctx>) {
         if ctx.shutting_down() { break; }
         let s = ctx.settings();
         let enabled = s.alignment.enabled && s.dish.extended_status;
-        let mut delay = s.alignment.sample_interval_seconds;
+        let mut delay = ctx.slow(s.alignment.sample_interval_seconds, 60.0);
         if !enabled {
             ctx.set_health("alignment", |h| { h.insert("status".into(), json!("disabled")); h.insert("enabled".into(), json!(false)); });
             delay = 5.0;

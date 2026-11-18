@@ -29,6 +29,9 @@ pub struct Ctx {
     pub notifier: std::sync::OnceLock<crate::notify::Notifier>,
     pub updates: std::sync::OnceLock<crate::notify::UpdateWatcher>,
     pub sats: crate::satellites::Shared,
+    /// Mobile app in the background: collectors slow down (see `slow()`), dish keeps a 60 s
+    /// heartbeat so update alerts still fire while the OS lets the app run.
+    pub background: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
@@ -51,7 +54,7 @@ impl Ctx {
             state: Mutex::new(BTreeMap::new()), health: Mutex::new(BTreeMap::new()), dish_location: Mutex::new(None),
             dish: Mutex::new(DishInfo { status_health: sh, ..Default::default() }), wake: Notify::new(),
             shutdown_tx: tx, shutdown_rx: rx,
-            notifier: std::sync::OnceLock::new(), updates: std::sync::OnceLock::new(), sats: Default::default(),
+            notifier: std::sync::OnceLock::new(), updates: std::sync::OnceLock::new(), sats: Default::default(), background: Default::default(),
         }
     }
 
@@ -143,6 +146,12 @@ impl Ctx {
                   else { "waiting for the dish GPS fix - enable local location access in the Starlink app" };
         json!({"configured": false, "source": src, "reason": why})
     }
+
+    /// Interval to use for a periodic job: while backgrounded at least `bg_s`.
+    pub fn slow(&self, interval: f64, bg_s: f64) -> f64 {
+        if self.background.load(std::sync::atomic::Ordering::Relaxed) { interval.max(bg_s) } else { interval }
+    }
+    pub fn is_background(&self) -> bool { self.background.load(std::sync::atomic::Ordering::Relaxed) }
 
     pub fn info(&self) -> Value {
         json!({"database": self.db.path.display().to_string(), "data_dir": data_dir().display().to_string(),

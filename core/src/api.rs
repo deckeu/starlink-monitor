@@ -52,6 +52,7 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/network/history", get(|s: S, q: Query<HistQ>| async move { history(s, "network", q).await }))
         .route("/api/weather/current", get(|s: S| async move { snapshot(&s, "weather") }))
         .route("/api/events", get(events))
+        .route("/api/app/state", post(app_state))
         .route("/api/alignment/latest", get(alignment_latest))
         .route("/api/alignment/history", get(alignment_history))
         .route("/api/notifications/status", get(notifications_status))
@@ -420,4 +421,15 @@ async fn map_tile(axum::extract::Path((style, z, x, y)): axum::extract::Path<(St
         }
         None => detail(StatusCode::BAD_GATEWAY, "tile unavailable"),
     }
+}
+
+/// Mobile shell/UI: {"background": true|false} when the app leaves / returns to the foreground.
+async fn app_state(State(ctx): S, Json(body): Json<Value>) -> Json<Value> {
+    let bg = body.get("background").and_then(Value::as_bool).unwrap_or(false);
+    let was = ctx.background.swap(bg, std::sync::atomic::Ordering::Relaxed);
+    if was != bg {
+        tracing::info!(target: "backend", "app {}", if bg { "in background: collectors slowed down" } else { "in foreground" });
+        if !bg { ctx.wake.notify_waiters(); } // fresh data right away
+    }
+    Json(json!({"background": bg}))
 }

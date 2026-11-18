@@ -252,7 +252,7 @@ pub async fn run_network(ctx: Arc<Ctx>) {
             ctx.state.lock().unwrap().insert("network".into(), snap.clone());
             ctx.hub.publish("network", snap, true);
             ctx.db.add_metrics("network", out.into_iter().filter(|x| x.quality != "unavailable" && !x.value.is_string()).collect());
-            (true, cfg.poll_interval_seconds, cfg.poll_interval_seconds, 30.0, Some(Ok(())))
+            (true, ctx.slow(cfg.poll_interval_seconds, 120.0), cfg.poll_interval_seconds, 30.0, Some(Ok(())))
         }
     }).await
 }

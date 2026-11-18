@@ -438,7 +438,7 @@ pub async fn run_positions(ctx: Arc<Ctx>, sh: Shared) {
                 ctx.set_health("positions", |h| { h.insert("status".into(), json!("ok")); h.insert("last_success".into(), json!(now())); });
             }
         }
-        tokio::select! { _ = tokio::time::sleep(Duration::from_secs_f64(cfg.position_update_interval_seconds)) => {},
+        tokio::select! { _ = tokio::time::sleep(Duration::from_secs_f64(ctx.slow(cfg.position_update_interval_seconds, 300.0))) => {},
                          _ = ctx.wake.notified() => {}, _ = stop.changed() => { break; } }
     }
 }

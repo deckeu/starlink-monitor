@@ -10,6 +10,7 @@
   import History from "./routes/History.svelte";
   import Settings from "./routes/Settings.svelte";
   import { isMobile, isAndroid } from "./lib/platform";
+  import { api } from "./lib/api/client";
 
   const pages = { Overview: Dashboard, Satellites, Alignment, Network, History, Settings } as const;
   type Page = keyof typeof pages;
@@ -21,7 +22,11 @@
     t.start();
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") hide(); };
     window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
+    // mobile: the backend slows its collectors while the app is not on screen (battery)
+    const vis = () => { if (isMobile) api("/api/app/state", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                            body: JSON.stringify({ background: document.hidden }) }).catch(() => {}); };
+    document.addEventListener("visibilitychange", vis);
+    return () => { window.removeEventListener("keydown", key); document.removeEventListener("visibilitychange", vis); };
   });
 
   const isWin = navigator.userAgent.includes("Windows");

@@ -338,7 +338,7 @@ impl DishCollector {
             let cfg = self.ctx.settings.read().unwrap().dish.clone();
             self.ctx.dish.lock().unwrap().target = self.target();
             self.ctx.set_health("dish", |h| { h.insert("last_attempt".into(), json!(now())); h.insert("enabled".into(), json!(true)); });
-            let fast = cfg.extended_status && cfg.poll_interval_seconds < FAST_BELOW_S;
+            let fast = cfg.extended_status && cfg.poll_interval_seconds < FAST_BELOW_S && !self.ctx.is_background();
             let timeout = Duration::from_secs_f64(cfg.timeout_seconds * 2.0 + 1.0);
             let r = tokio::time::timeout(timeout, async { if fast { self.collect_fast().await } else { self.collect().await } }).await
                 .unwrap_or_else(|_| Err(anyhow!("TimeoutError")));
@@ -351,7 +351,7 @@ impl DishCollector {
                     });
                     if changed { self.ctx.publish_health(); }
                     backoff = 0.0;
-                    if fast { 0.0 } else { cfg.poll_interval_seconds }
+                    if fast { 0.0 } else { self.ctx.slow(cfg.poll_interval_seconds, 60.0) }
                 }
                 Err(e) => {
                     let msg: String = format!("{e:#}").chars().take(300).collect();
