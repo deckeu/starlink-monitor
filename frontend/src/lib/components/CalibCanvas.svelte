@@ -2,8 +2,8 @@
   // Live calibration (ported from the old calibration.py): two graphs - horizontal aim
   // (azimuth) and vertical aim (elevation) - over the selected window, each with the dish's
   // target (desired aim) and a golden "optimal" band around it. Samples arrive in ~20 batches/s
-  // (only values the dish actually refreshed, ~40/s); drawn every display frame as a smooth
-  // Catmull-Rom curve, shifted back by the measured answer delay so the line never jumps.
+  // (only values the dish actually refreshed, ~40/s); drawn every display frame as straight
+  // segments between samples, shifted back by the measured answer delay so the line never jumps.
   import { onMount } from "svelte";
 
   let { samples, rangeS = 5, band = 1, lagS = 0.25 }:
@@ -76,13 +76,12 @@
       g.save(); g.beginPath(); g.rect(L, T - 6 * dpr, R - L, B - T + 12 * dpr); g.clip();
       g.strokeStyle = gr.color; g.lineWidth = 2 * dpr; g.beginPath();
       const pts = vis.map((r, j) => [x(r[0]), y(vals[j])]);
+      // straight segments between the measured samples (a spline overshoots between noisy
+      // samples and wiggles; straight lines never show values the dish did not report)
       if (pts.length) {
+        g.lineJoin = "round";
         g.moveTo(pts[0][0], pts[0][1]);
-        for (let j = 0; j < pts.length - 1; j++) {
-          const p0 = pts[j - 1] ?? pts[j], p1 = pts[j], p2 = pts[j + 1], p3 = pts[j + 2] ?? p2;
-          g.bezierCurveTo(p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6,
-                          p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6, p2[0], p2[1]);
-        }
+        for (let j = 1; j < pts.length; j++) g.lineTo(pts[j][0], pts[j][1]);
       }
       g.stroke(); g.restore();
       // header: name, big current value, offset to target
