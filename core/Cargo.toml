@@ -1,6 +1,6 @@
 [package]
 name = "starlink-core"
-version = "0.1.4"
+version = "0.2.0"
 edition = "2021"
 description = "Starlink Monitor backend (Rust): dish/satellite/network collectors + the local REST/WebSocket API used by every version of the app (desktop, Android, iOS)"
 license = "MIT"
