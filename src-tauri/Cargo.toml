@@ -42,3 +42,7 @@ lto = true
 opt-level = 3
 panic = "unwind"   # a panicking backend task is caught and restarted, not fatal
 strip = true
+
+# dev builds: optimize dependencies (incl. the starlink-core backend: SGP4, 8 ms calib feed), keep the shell quick to rebuild
+[profile.dev.package."*"]
+opt-level = 3
