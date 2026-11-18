@@ -41,7 +41,8 @@ jobs:
           import glob, re
           p = glob.glob("gen/apple/*.xcodeproj/project.pbxproj")[0]
           s = open(p).read()
-          s2, n = re.subn(r'shellScript = "[^"]*xcode-script[^"]*";', 'shellScript = "exit 0";', s)
+          s2, n = re.subn(r'shellScript = "(?:[^"\\]|\\.)*?xcode-script(?:[^"\\]|\\.)*";', 'shellScript = "exit 0";', s)
+          if not n: print([l for l in s.splitlines() if "shellScript" in l])
           print("neutralized build phases:", n); assert n >= 1
           open(p, "w").write(s2)
           E
