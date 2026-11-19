@@ -27,3 +27,4 @@ backend/build/
 backend/*.spec
 dist-mobile/
 src-tauri/target-ios/
+dist-windows/
