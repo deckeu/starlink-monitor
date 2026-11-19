@@ -26,3 +26,4 @@ backend/app/generated/device_pb2*.pyi
 backend/build/
 backend/*.spec
 dist-mobile/
+src-tauri/target-ios/
