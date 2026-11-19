@@ -42,6 +42,67 @@ fn panel_hide(app: AppHandle) {
     let _ = app; // full-screen app: nothing to hide
 }
 
+/// Linux desktop: the system colour scheme from the XDG desktop portal ("dark" / "light"), or
+/// None when there is no preference (other platforms: the webview's prefers-color-scheme already
+/// follows the system, live). WebKitGTK only reads the GTK setting at start, so the shell also
+/// watches the portal and emits "system-theme" when it changes (see watch_system_theme).
+#[tauri::command]
+fn system_theme() -> Option<String> {
+    // tests / manual override: STARLINK_MONITOR_THEME=light|dark
+    if let Ok(t) = std::env::var("STARLINK_MONITOR_THEME") { if t == "light" || t == "dark" { return Some(t); } }
+    #[cfg(target_os = "linux")]
+    { theme_linux::read() }
+    #[cfg(not(target_os = "linux"))]
+    { None }
+}
+
+#[cfg(target_os = "linux")]
+mod theme_linux {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use tauri::{AppHandle, Emitter, Manager};
+
+    fn parse(s: &str) -> Option<String> {
+        // "... <uint32 1>" (1 = dark, 2 = light, 0 = no preference)
+        let i = s.rfind("uint32 ")?;
+        match s[i + 7..].trim_start().chars().next()? {
+            '1' => Some("dark".into()),
+            '2' => Some("light".into()),
+            _ => None,
+        }
+    }
+    pub fn read() -> Option<String> {
+        let o = Command::new("gdbus").args(["call", "--session", "--dest", "org.freedesktop.portal.Desktop",
+            "--object-path", "/org/freedesktop/portal/desktop", "--method", "org.freedesktop.portal.Settings.ReadOne",
+            "org.freedesktop.appearance", "color-scheme"]).stderr(Stdio::null()).output().ok()?;
+        parse(&String::from_utf8_lossy(&o.stdout))
+    }
+    fn apply(app: &AppHandle, mode: &str) {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.set_theme(Some(if mode == "dark" { tauri::Theme::Dark } else { tauri::Theme::Light }));
+        }
+        let _ = app.emit("system-theme", mode);
+    }
+    pub fn watch(app: AppHandle) {
+        if let Ok(t) = std::env::var("STARLINK_MONITOR_THEME") { apply(&app, &t); return; }
+        if let Some(m) = read() { apply(&app, &m); }
+        std::thread::Builder::new().name("system-theme".into()).spawn(move || loop {
+            let child = Command::new("gdbus").args(["monitor", "--session", "--dest", "org.freedesktop.portal.Desktop",
+                "--object-path", "/org/freedesktop/portal/desktop"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+            let Ok(mut child) = child else { return };     // no gdbus: keep the webview's own detection
+            if let Some(out) = child.stdout.take() {
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    if line.contains("SettingChanged") && line.contains("org.freedesktop.appearance") && line.contains("color-scheme") {
+                        if let Some(m) = parse(&line) { crate::applog!("[shell] system theme: {m}"); apply(&app, &m); }
+                    }
+                }
+            }
+            let _ = child.wait();
+            std::thread::sleep(std::time::Duration::from_secs(10)); // portal restarted: watch again
+        }).ok();
+    }
+}
+
 /// Explicit Exit: stop the backend cleanly, then quit.
 #[tauri::command]
 fn app_exit(app: AppHandle) {
@@ -128,7 +189,7 @@ pub fn run() {
     let builder = desktop_plugins(tauri::Builder::default()).manage(Resize { last: Mutex::new(None) });
     let app = builder
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![backend_info, panel_hide, app_exit])
+        .invoke_handler(tauri::generate_handler![backend_info, panel_hide, app_exit, system_theme])
         .setup(move |app| {
             let handle = app.handle().clone();
             #[cfg(mobile)]
@@ -153,6 +214,8 @@ pub fn run() {
             app.manage(Backend::start(app.path().resource_dir().ok()));
             #[cfg(desktop)]
             desktop_setup(&handle)?;
+            #[cfg(target_os = "linux")]
+            theme_linux::watch(handle.clone());
             Ok(())
         });
     #[cfg(desktop)]

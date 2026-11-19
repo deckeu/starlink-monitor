@@ -74,7 +74,7 @@
   nav { display: flex; gap: 2px; padding: 0 14px 8px 16px; }
   nav button { flex: 1; font-size: 12px; font-weight: 600; padding: 5px 0; }
   nav button.active { background: var(--teal); color: var(--bg); }
-  .connerr { margin: 0 14px 8px 16px; padding: 8px 10px; border-radius: 4px; background: #3a2a10; color: var(--amber); font-size: 12px; }
+  .connerr { margin: 0 14px 8px 16px; padding: 8px 10px; border-radius: 4px; background: var(--warnbg); color: var(--amber); font-size: 12px; }
   .connerr span { color: var(--muted); font-size: 11px; }
   main { flex: 1; overflow-y: auto; padding: 0 14px 16px 16px; }
 </style>

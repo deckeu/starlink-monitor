@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isMobile } from "../lib/platform";
   import { onMount } from "svelte";
   import { api } from "../lib/api/client";
   import { telemetry as t } from "../lib/stores/telemetry.svelte";
@@ -156,7 +157,7 @@
         <span><i class="ring"></i>desired boresight</span>
       </div>
       {#if view === "sky"}
-      <div class="attr"><span>Scroll to zoom · drag to pan · double-click to reset</span>
+      <div class="attr"><span>{isMobile ? "Pinch to zoom · drag to pan · double-tap to reset" : "Scroll to zoom · drag to pan · double-click to reset"}</span>
         {#if mapStyle !== "none" && mapStyles[mapStyle]}<span>{mapStyles[mapStyle].attribution}</span>{/if}</div>
       {:else}
       <div class="attr"><span>Drag to rotate · scroll to zoom · right-drag to tilt · click a satellite to select

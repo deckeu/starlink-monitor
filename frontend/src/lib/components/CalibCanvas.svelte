@@ -6,14 +6,16 @@
   // segments between samples, shifted back by the backend's settle delay so every sample is in before it is drawn.
   import { onMount } from "svelte";
   import { axisDrag, dragTime, dragValue, panRange, type Range } from "../axisdrag";
+  import { theme } from "../theme.svelte";
 
   let { samples, rangeS = 5, band = 1, lagS = 0.25 }:
     { samples: () => number[][]; rangeS?: number; band?: number; lagS?: number } = $props();
 
-  const C = { card: "#1e2328", grid: "#2c3238", muted: "#8b949e", fg: "#f2f4f5", teal: "#39c5bb",
-              pink: "#ff69b4", gold: "#ffc94d", amber: "#f0b429" };
-  const GRAPHS = [{ key: 1, target: 3, name: "HORIZONTAL (azimuth)", color: C.teal },
-                  { key: 2, target: 4, name: "VERTICAL (elevation)", color: C.pink }];
+  // colours follow the system light/dark theme (read every frame)
+  const C = $derived.by(() => { const p = theme.c; return { card: p.card, grid: p.line, muted: p.muted, fg: p.fg, teal: p.teal,
+              pink: p.pink, gold: p.gold, amber: p.amber }; });
+  const GRAPHS = $derived([{ key: 1, target: 3, name: "HORIZONTAL (azimuth)", color: C.teal },
+                           { key: 2, target: 4, name: "VERTICAL (elevation)", color: C.pink }]);
   const MIN_SPAN = 8;                       // degrees: smallest range = +-4 deg around the target
 
   let wrap: HTMLDivElement, canvas: HTMLCanvasElement;

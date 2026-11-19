@@ -21,7 +21,8 @@ xdotool mousemove $((px + 165)) 55 click 1; sleep 3                  # Satellite
 echo "--- Satellites tab:"; pidstat_win
 import -window root -crop 560x700+$((px - 20))+0 "$OUT/sky1.png"; sleep 0.5
 # map selector (row ~141 px from the top; x offsets of None/Satellite/Street/Dark in the crop)
-for m in Street:213 Dark:261 None:97 Satellite:155; do
+xdotool mousemove $((px - 20 + 66)) 141 click 1; sleep 1                # Sky view (not the globe)
+for m in Street:317 Dark:364 None:202 Satellite:258; do
   xdotool mousemove $((px - 20 + ${m#*:})) 141 click 1; sleep 2
   import -window root -crop 560x700+$((px - 20))+0 "$OUT/map-${m%%:*}.png"
 done

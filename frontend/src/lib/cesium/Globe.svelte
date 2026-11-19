@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { theme } from "../theme.svelte";
   // CesiumJS globe (spec section 8 / M4). Orbital maths stays in Python: the globe receives
   // plain coordinates (the 1 Hz ENU sky feed, interpolated by SkyInterpolator, plus REST
   // tracks/positions) and only converts them to Earth-fixed Cartesian.
@@ -219,6 +220,16 @@
     widget.imageryLayers.add(imagery(mapStyle));
   });
 
+  // background / ocean colour follow the system light/dark theme
+  function applyTheme() {
+    if (!widget) return;
+    const scene = widget.scene;
+    scene.globe.baseColor = Color.fromCssColorString(theme.c.horizon);
+    scene.backgroundColor = Color.fromCssColorString(theme.c.bg);
+    scene.requestRender();
+  }
+  $effect(() => { theme.dark; applyTheme(); });
+
   onMount(() => {
     let raf = 0, handler: ScreenSpaceEventHandler | null = null, dead = false;
     connection().then((c) => { if (!dead) { conn = c; init(); } }).catch((e) => onerror?.(e.message));
@@ -235,8 +246,7 @@
     const scene = widget.scene;
     scene.globe.enableLighting = false;
     scene.globe.showGroundAtmosphere = true;
-    scene.globe.baseColor = Color.fromCssColorString("#11161b");
-    scene.backgroundColor = Color.fromCssColorString("#15181c");
+    applyTheme();
     if (scene.skyBox) scene.skyBox.show = false;
     if (scene.sun) scene.sun.show = false;
     if (scene.moon) scene.moon.show = false;

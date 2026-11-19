@@ -11,6 +11,7 @@
   import { onMount } from "svelte";
   import type { SkyPoint } from "../sky";
   import { apiBlob } from "../api/client";
+  import { theme } from "../theme.svelte";
 
   let { points, minElevation = 10, selected = null, boresight = null, desired = null, onpick, onstats,
         mapStyle = "none", mapInfo = null, onmapstate, onview }:
@@ -39,8 +40,9 @@
   let viewTimer: ReturnType<typeof setTimeout> | null = null;
   let viewReq = "";
 
-  const C = { horizon: "#11161b", line: "#2c3238", ring: "#3a424a", mask: "#39c5bb88", muted: "#8b949e",
-              sat: "#6cb6ff", sel: "#ff69b4", dish: "#39c5bb", desired: "#f0b429", text: "#f2f4f5", bg: "#15181c" };
+  // colours follow the system light/dark theme (read every frame)
+  const C = $derived.by(() => { const p = theme.c; return { horizon: p.horizon, line: p.line, ring: p.ring, mask: p.teal + "88",
+              muted: p.muted, sat: p.blue, sel: p.pink, dish: p.teal, desired: p.amber, text: p.fg, bg: p.bg, bgRgb: p.bgRgb }; });
 
   const c = () => size / 2;
   const R = () => size / 2 - 14 * dpr;
@@ -92,7 +94,7 @@
     if (mapStyle !== "none") {
       if (baseMap) drawLayer(g, baseMap);
       if (viewMap && zoom > 1) drawLayer(g, viewMap);
-      if ((baseMap || viewMap) && mapInfo?.dim) { g.fillStyle = `rgba(17,22,27,${mapInfo.dim})`; g.fillRect(0, 0, size, size); }
+      if ((baseMap || viewMap) && mapInfo?.dim) { g.fillStyle = `rgba(${C.bgRgb},${mapInfo.dim})`; g.fillRect(0, 0, size, size); }
     }
     g.restore();
     // grid (screen space, crisp at any zoom)
@@ -134,7 +136,7 @@
     const sel = last.find((p) => p.norad_id === selected);
     if (sel) {
       const { x, y } = xy(sel.azimuth_deg, sel.elevation_deg);
-      g.fillStyle = C.sel; g.strokeStyle = "#fff"; g.lineWidth = dpr;
+      g.fillStyle = C.sel; g.strokeStyle = C.bg; g.lineWidth = dpr;
       g.beginPath(); g.arc(x, y, 4.5 * dpr, 0, 2 * Math.PI); g.fill(); g.stroke();
     }
     if (hover && !drag?.moved) {
@@ -156,7 +158,7 @@
     if (zoom > 1) {   // zoom badge
       g.font = `bold ${10 * dpr}px Noto Sans, sans-serif`; g.textAlign = "left"; g.textBaseline = "top";
       const t = `${zoom.toFixed(zoom < 10 ? 1 : 0)}×`;
-      g.fillStyle = "rgba(21,24,28,.75)"; g.fillRect(4 * dpr, 4 * dpr, g.measureText(t).width + 8 * dpr, 16 * dpr);
+      g.fillStyle = `rgba(${C.bgRgb},.75)`; g.fillRect(4 * dpr, 4 * dpr, g.measureText(t).width + 8 * dpr, 16 * dpr);
       g.fillStyle = C.text; g.fillText(t, 8 * dpr, 7 * dpr);
     }
   }
@@ -188,14 +190,32 @@
     viewChanged();
   }
   let drag: { x: number; y: number; ox: number; oy: number; moved: boolean } | null = null;
-  function onDown(e: MouseEvent) {
-    if (e.button !== 0) return;
+  // touch: two fingers pinch-zoom around their midpoint (the page itself never zooms)
+  const touches = new Map<number, { x: number; y: number }>();
+  let pinch: { d: number; zoom: number; anchor: { x: number; y: number } } | null = null;
+  function zoomAt(p: { x: number; y: number }, anchor: { x: number; y: number }, z: number) {
+    zoom = Math.min(MAX_ZOOM, Math.max(1, z));
+    ox = anchor.x - c() - (p.x - c()) / zoom;
+    oy = anchor.y - c() - (p.y - c()) / zoom;
+    if (zoom <= 1) { ox = 0; oy = 0; }
+    viewChanged();
+  }
+  const mid = () => { const [a, b] = [...touches.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) }; };
+  function onDown(e: PointerEvent) {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
     const p = local(e);
+    if (e.pointerType !== "mouse") {
+      canvas.setPointerCapture(e.pointerId);
+      touches.set(e.pointerId, p);
+      if (touches.size === 2) { const m = mid(); pinch = { d: m.d, zoom, anchor: toBase(m.x, m.y) }; drag = null; return; }
+    }
     drag = { x: p.x, y: p.y, ox, oy, moved: false };
   }
-  function onMove(e: MouseEvent) {
+  function onMove(e: PointerEvent) {
     const p = local(e);
-    hover = p;
+    if (e.pointerType === "mouse") hover = p;
+    if (touches.has(e.pointerId)) touches.set(e.pointerId, p);
+    if (pinch && touches.size >= 2) { const m = mid(); zoomAt(m, pinch.anchor, pinch.zoom * (m.d / Math.max(1, pinch.d))); return; }
     if (!drag) return;
     const dx = p.x - drag.x, dy = p.y - drag.y;
     if (!drag.moved && Math.hypot(dx, dy) < 4 * dpr) return;
@@ -204,7 +224,11 @@
     ox = drag.ox - dx / zoom; oy = drag.oy - dy / zoom;
     viewChanged();
   }
-  function onUp(e: MouseEvent) {
+  function onUp(e: PointerEvent) {
+    const wasPinch = !!pinch;
+    touches.delete(e.pointerId);
+    if (touches.size < 2) pinch = null;
+    if (wasPinch) { drag = null; return; }
     if (!drag) return;
     const wasDrag = drag.moved;
     drag = null;
@@ -261,7 +285,8 @@
     ro.observe(wrap);
     resize();
     canvas.addEventListener("wheel", onWheel, { passive: false });
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
 
     // render loop on display frames, capped at TARGET_FPS (120)
     const TARGET_FPS = 120;
@@ -283,7 +308,7 @@
     raf = requestAnimationFrame(loop);
     return () => {
       cancelAnimationFrame(raf); ro.disconnect();
-      canvas.removeEventListener("wheel", onWheel); window.removeEventListener("mouseup", onUp);
+      canvas.removeEventListener("wheel", onWheel); window.removeEventListener("pointerup", onUp); window.removeEventListener("pointercancel", onUp);
       if (viewTimer) clearTimeout(viewTimer);
     };
   });
@@ -293,15 +318,15 @@
 
 <div bind:this={wrap} class="wrap">
   <canvas bind:this={canvas} class:zoomed
-          onmousedown={onDown}
-          onmousemove={onMove}
-          onmouseleave={() => (hover = null)}
+          onpointerdown={onDown}
+          onpointermove={onMove}
+          onpointerleave={(e) => { if (e.pointerType === "mouse") hover = null; }}
           ondblclick={reset}></canvas>
 </div>
 
 <style>
   .wrap { width: 100%; display: flex; justify-content: center; }
-  canvas { display: block; cursor: crosshair; }
+  canvas { display: block; cursor: crosshair; touch-action: none; }
   canvas.zoomed { cursor: grab; }
   canvas.zoomed:active { cursor: grabbing; }
 </style>

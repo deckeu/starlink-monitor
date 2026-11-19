@@ -6,6 +6,7 @@
   import { GridComponent, TooltipComponent, LegendComponent } from "echarts/components";
   import { CanvasRenderer } from "echarts/renderers";
   import { axisDrag, dragTime, dragValue, panRange, type Range } from "../axisdrag";
+  import { theme } from "../theme.svelte";
   echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]);
 
   let { series, unit = "", height = 160, digits = 1, scale = false, minSpan = 0 }:
@@ -49,21 +50,22 @@
 
   function render() {
     if (!chart) return;
+    const P = theme.c, col = (c: string) => theme.accent(c);
     chart.setOption({
       animation: false,
       grid: { left: G.left, right: G.right, top: top(), bottom: G.bottom },
-      legend: series.length > 1 ? { top: 0, textStyle: { color: "#8b949e", fontSize: 10 }, itemHeight: 6 } : undefined,
-      tooltip: { trigger: "axis", backgroundColor: "#15181c", borderColor: "#2c3238", textStyle: { color: "#f2f4f5", fontSize: 11 },
+      legend: series.length > 1 ? { top: 0, textStyle: { color: P.muted, fontSize: 10 }, itemHeight: 6 } : undefined,
+      tooltip: { trigger: "axis", backgroundColor: P.bg, borderColor: P.line, textStyle: { color: P.fg, fontSize: 11 },
                  valueFormatter: (v: any) => (v == null ? "–" : `${Number(v).toFixed(digits)} ${unit}`) },
       xAxis: { type: "time", ...(xSpan && isFinite(newest()) ? { min: (xEnd ?? newest()) - xSpan, max: xEnd ?? newest() } : {}),
-               axisLabel: { color: "#8b949e", fontSize: 10, ...(xSpan ? { showMinLabel: false, showMaxLabel: false } : {}) }, axisLine: { lineStyle: { color: "#2c3238" } }, splitLine: { show: false } },
+               axisLabel: { color: P.muted, fontSize: 10, ...(xSpan ? { showMinLabel: false, showMaxLabel: false } : {}) }, axisLine: { lineStyle: { color: P.line } }, splitLine: { show: false } },
       yAxis: { type: "value", scale, ...(yMan ? { min: yMan.lo, max: yMan.hi } : yRange()),
-               axisLabel: { color: "#8b949e", fontSize: 10,
-                            ...(yMan ? { formatter: (v: number) => fmt(v), showMinLabel: false, showMaxLabel: false } : {}) }, splitLine: { lineStyle: { color: "#2c3238" } } },
+               axisLabel: { color: P.muted, fontSize: 10,
+                            ...(yMan ? { formatter: (v: number) => fmt(v), showMinLabel: false, showMaxLabel: false } : {}) }, splitLine: { lineStyle: { color: P.line } } },
       series: series.map((s) => ({ name: s.name, type: "line", showSymbol: false, data: s.data, connectNulls: false,
-                                   lineStyle: { width: 1.5, color: s.color, type: s.dashed ? "dashed" : "solid" },
-                                   itemStyle: { color: s.color },
-                                   areaStyle: series.length === 1 && !scale ? { color: s.color, opacity: 0.12 } : undefined })),
+                                   lineStyle: { width: 1.5, color: col(s.color), type: s.dashed ? "dashed" : "solid" },
+                                   itemStyle: { color: col(s.color) },
+                                   areaStyle: series.length === 1 && !scale ? { color: col(s.color), opacity: 0.12 } : undefined })),
     }, true);
   }
 
@@ -109,7 +111,7 @@
     return () => { offY(); offX(); offP(); plot.removeEventListener("pointermove", fwd); plot.removeEventListener("pointerleave", hide);
                    ro.disconnect(); chart?.dispose(); chart = null; };
   });
-  $effect(() => { series; render(); });
+  $effect(() => { series; theme.dark; render(); });   // also re-colour on a system theme switch
 
   // y labels: enough decimals for a zoomed-in range
   function fmt(v: number) {
@@ -140,5 +142,5 @@
   .yax { position: absolute; left: 0; cursor: ns-resize; touch-action: none; }
   .xax { position: absolute; bottom: 0; cursor: ew-resize; touch-action: none; }
   .auto { position: absolute; right: 12px; top: 0; font-size: 10px; padding: 0 6px; line-height: 16px;
-          background: #2c3238; color: #f2f4f5; border: 0; border-radius: 3px; cursor: pointer; opacity: 0.85; }
+          background: var(--line); color: var(--fg); border: 0; border-radius: 3px; cursor: pointer; opacity: 0.85; }
 </style>

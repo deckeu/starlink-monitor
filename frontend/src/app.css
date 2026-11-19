@@ -15,9 +15,32 @@
   color: var(--fg);
   background: var(--bg);
   color-scheme: dark;
+  /* the app never zooms or reflows its text as a whole (pinch zoom belongs to the globe, the
+     sky plot and the charts, which handle their own gestures) */
+  -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
+  touch-action: pan-x pan-y;
+  -webkit-tap-highlight-color: transparent;
 }
+/* light palette (data-theme is set from the system setting, see lib/theme.svelte.ts) */
+:root[data-theme="light"] {
+  --bg: #f4f6f8;
+  --card: #ffffff;
+  --card2: #e9edf1;
+  --fg: #1b1f24;
+  --muted: #5b6570;
+  --line: #d5dbe1;
+  --teal: #0f8f86;
+  --pink: #d0347f;
+  --amber: #b7791f;
+  --red: #d93636;
+  --blue: #2f78c8;
+  --warnbg: #fdf1dc;
+  --selbg: #0f8f8622;
+  color-scheme: light;
+}
+:root { --warnbg: #3a2a10; --selbg: #39c5bb22; }
 * { box-sizing: border-box; }
-html, body, #app { margin: 0; height: 100%; overflow: hidden; background: var(--bg); }
+html, body, #app { margin: 0; height: 100%; overflow: hidden; background: var(--bg); overscroll-behavior: none; }
 button {
   font: inherit; color: var(--fg); background: var(--card); border: 0; border-radius: 4px;
   padding: 5px 10px; cursor: pointer;
@@ -41,8 +64,13 @@ h2 { font-size: 11px; letter-spacing: .08em; color: var(--muted); margin: 14px 0
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 th { text-align: left; color: var(--muted); font-weight: 600; font-size: 11px; padding: 4px 6px; position: sticky; top: 0; background: var(--card); }
 td { padding: 3px 6px; border-top: 1px solid var(--line); }
-tr.sel td { background: #39c5bb22; }
+tr.sel td { background: var(--selbg); }
 tbody tr { cursor: pointer; }
 tbody tr:hover td { background: var(--card2); }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+
+/* iOS zooms the page into any focused field with text under 16px: keep fields at 16px there */
+@supports (-webkit-touch-callout: none) { input, select, textarea { font-size: 16px; } }
+.card { box-shadow: 0 0 0 1px var(--line) inset; }
+:root:not([data-theme="light"]) .card { box-shadow: none; }
