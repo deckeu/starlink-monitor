@@ -15,7 +15,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field, model_validator
 
 APP_ID = "starlink-monitor"
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 # packaged sidecar (PyInstaller): data files live under sys._MEIPASS, laid out like the repo
 REPO_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
 DEFAULT_TOML = REPO_ROOT / "config" / "default.toml"
