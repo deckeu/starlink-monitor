@@ -46,8 +46,20 @@
   let lines: PolylineCollection, labels: LabelCollection;
   const livePts = new Map<number, PointPrimitive>();
   let enu2ecef = new Matrix4();
-  let footprint: any = null, trackLine: any = null, losLine: any = null, boreLine: any = null, wantLine: any = null, boreFov: any = null, wantFov: any = null;
   const scratch = new Cartesian3();
+
+  // Every polyline is created ONCE (with its own material) and afterwards only moved/hidden.
+  // Removing and re-adding polylines with fresh Materials on each telemetry update / frame leaked
+  // ~30-180 MB/min in the web process (Cesium never frees them), until WebKit killed it at 4 GB.
+  const L: Record<string, any> = {};
+  function setLine(key: string, positions: Cartesian3[] | null, make: () => { width: number; material: Material }) {
+    let l = L[key];
+    if (!positions) { if (l) l.show = false; return; }
+    if (!l) l = L[key] = lines.add({ positions, ...make() });
+    else l.positions = positions;
+    l.show = true;
+  }
+  let obsKey = "", boreKey = "", wantKey = "";
 
   function imagery(style: string) {
     const { base, token } = conn;
@@ -70,6 +82,9 @@
 
   function rebuildObserver() {
     if (!ready || !widget) return;
+    const k = `${observer.latitude},${observer.longitude},${observer.altitude_m},${minElevation},${shellKm}`;
+    if (k === obsKey) return;                      // the parent hands a new object on every update
+    obsKey = k;
     enu2ecef = Transforms.eastNorthUpToFixedFrame(obsCart());
     labels.removeAll(); obsPts.removeAll();
     obsPts.add({ position: obsCart(), pixelSize: 9, color: C.dish, outlineColor: Color.BLACK, outlineWidth: 2 });
@@ -77,11 +92,11 @@
                  style: LabelStyle.FILL_AND_OUTLINE, outlineWidth: 3, outlineColor: Color.BLACK,
                  verticalOrigin: VerticalOrigin.BOTTOM, pixelOffset: new Cartesian2(0, -10) });
     // visibility footprint: ground below the shell where satellites are above minElevation
-    if (footprint) lines.remove(footprint);
     const r = footprintRadiusKm(minElevation, shellKm), ring: number[] = [];
     for (let a = 0; a <= 360; a += 3) { const [la, lo] = destination(observer.latitude, observer.longitude, a, r); ring.push(lo, la); }
-    footprint = lines.add({ positions: Cartesian3.fromDegreesArray(ring), width: 1.5,
-                            material: Material.fromType("PolylineDash", { color: C.mask, dashLength: 12 }) });
+    setLine("footprint", Cartesian3.fromDegreesArray(ring),
+            () => ({ width: 1.5, material: Material.fromType("PolylineDash", { color: C.mask, dashLength: 12 }) }));
+    boreKey = wantKey = "";                        // aim lines start at the dish: redraw them
   }
 
   /** observer-relative ENU (km) -> Earth-fixed Cartesian (m) */
@@ -93,6 +108,7 @@
   function updateLive(now: number) {
     const pts = sky.enuAt(now);
     const seen = new Set<number>();
+    let los: Cartesian3[] | null = null;
     for (const p of pts) {
       seen.add(p.norad_id);
       let pp = livePts.get(p.norad_id);
@@ -104,13 +120,10 @@
       const isSel = p.norad_id === selected;
       pp.color = isSel ? C.sel : C.sat;
       pp.pixelSize = isSel ? 10 : 6;
-      if (isSel) {
-        if (losLine) lines.remove(losLine);
-        losLine = lines.add({ positions: [obsCart(), pp.position], width: 1.5, material: Material.fromType("Color", { color: C.sel.withAlpha(0.8) }) });
-      }
+      if (isSel) los = [obsCart(), Cartesian3.clone(pp.position)];
     }
     for (const [id, pp] of livePts) if (!seen.has(id)) { live.remove(pp); livePts.delete(id); }
-    if (selected === null || !seen.has(selected)) { if (losLine) { lines.remove(losLine); losLine = null; } }
+    setLine("los", los, () => ({ width: 1.5, material: Material.fromType("Color", { color: C.sel.withAlpha(0.8) }) }));
     return pts.length;
   }
 
@@ -146,13 +159,13 @@
   $effect(() => {
     track;
     if (!ready || !widget) return;
-    if (trackLine) { lines.remove(trackLine); trackLine = null; }
+    let pos: Cartesian3[] | null = null;
     if (track?.samples?.length) {
       const flat: number[] = [];
       for (const [, la, lo, alt] of track.samples) flat.push(lo, la, alt * 1000);
-      trackLine = lines.add({ positions: Cartesian3.fromDegreesArrayHeights(flat), width: 2,
-                              material: Material.fromType("Color", { color: C.sel.withAlpha(0.7) }) });
+      pos = Cartesian3.fromDegreesArrayHeights(flat);
     }
+    setLine("track", pos, () => ({ width: 2, material: Material.fromType("Color", { color: C.sel.withAlpha(0.7) }) }));
     widget.scene.requestRender();
   });
 
@@ -176,25 +189,25 @@
   $effect(() => {
     boresight; observer; shellKm;
     if (!ready || !widget) return;
-    for (const l of [boreLine, boreFov]) if (l) lines.remove(l);
-    boreLine = boreFov = null;
-    if (boresight) {
-      boreLine = lines.add({ positions: aimArrow(boresight), width: 4,
-                             material: Material.fromType("PolylineArrow", { color: C.dish }) });
-      boreFov = lines.add({ positions: fovRing(boresight), width: 2, material: Material.fromType("Color", { color: C.dish }) });
-    }
+    const k = boresight ? `${boresight.az.toFixed(2)},${boresight.el.toFixed(2)},${obsKey}` : "-";
+    if (k === boreKey) return;                     // telemetry repeats the same aim every poll
+    boreKey = k;
+    setLine("bore", boresight ? aimArrow(boresight) : null,
+            () => ({ width: 4, material: Material.fromType("PolylineArrow", { color: C.dish }) }));
+    setLine("boreFov", boresight ? fovRing(boresight) : null,
+            () => ({ width: 2, material: Material.fromType("Color", { color: C.dish }) }));
     widget.scene.requestRender();
   });
   $effect(() => {
     desired; observer; shellKm;
     if (!ready || !widget) return;
-    for (const l of [wantLine, wantFov]) if (l) lines.remove(l);
-    wantLine = wantFov = null;
-    if (desired) {
-      wantLine = lines.add({ positions: aimArrow(desired), width: 12,
-                             material: Material.fromType("PolylineArrow", { color: C.want }) });
-      wantFov = lines.add({ positions: fovRing(desired), width: 6, material: Material.fromType("Color", { color: C.want }) });
-    }
+    const k = desired ? `${desired.az.toFixed(2)},${desired.el.toFixed(2)},${obsKey}` : "-";
+    if (k === wantKey) return;
+    wantKey = k;
+    setLine("want", desired ? aimArrow(desired) : null,
+            () => ({ width: 12, material: Material.fromType("PolylineArrow", { color: C.want }) }));
+    setLine("wantFov", desired ? fovRing(desired) : null,
+            () => ({ width: 6, material: Material.fromType("Color", { color: C.want }) }));
     widget.scene.requestRender();
   });
 
@@ -280,6 +293,7 @@
     let last = 0, frames = 0, statT = performance.now(), n = 0;
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
+      if (document.hidden) return;                 // panel slid away: draw nothing
       if (now - last < 1000 / GLOBE_FPS - 1) return;
       last = now;
       if (!history) n = updateLive(Date.now() / 1000);
@@ -297,6 +311,8 @@
       handler?.destroy();
       widget?.destroy(); widget = null;
       livePts.clear(); allIdx.clear();
+      for (const k of Object.keys(L)) delete L[k];
+      obsKey = boreKey = wantKey = "";
     };
   });
 </script>
